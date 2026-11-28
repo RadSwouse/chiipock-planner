@@ -1775,9 +1775,9 @@ function sceneOpen(g, st) { return g.kind !== 'HomeEvent' || homeLv(st, g.item) 
      5 "nothing" weight; a scene is skipped when one of its characters is already in an earlier item's scene
    Only the background you're viewing rolls, so each background is searched on its own and the faster one is the
    pick. Every layout of the scenes that can still level is simulated (each item where it fits, large items in large
-   spots), and its speed is Σ chance per refresh × what one view is worth: the gain of the scene's next Handbook
-   level (the rankings' measure, as a log) spread over the views that level needs. So the pick follows each scene's
-   next level and changes as soon as a level-up is entered under Handbook. */
+   spots), and its speed is Σ chance per refresh × what one view is worth on average: the gain from the scene's
+   Handbook level now to its max (the rankings' measure, as a log) spread over the views still needed to get there.
+   So it's the most damage per refresh, on average, until the scenes are done; it updates as levels are entered. */
 const LAYOUT_BG = { Outdoor: { name: 'Outdoors (large area)', reg: 5, big: 2 }, Indoor: { name: 'Indoors', reg: 2, big: 0 } };
 const SCENE_RANK_W = [40, 30, 20], SCENE_OTHER_W = 5, SCENE_MISS_W = 5, SCENE_BASE_W = 10;
 const SCENE_OWNED = [1001, 1002, 1003, 1004, 1005, 1006, 1007]; for (let i = 3001; i <= 3023; i++) SCENE_OWNED.push(i);
@@ -1824,16 +1824,16 @@ function sceneSim(st, items, n) {  // items: [{h}] placed together → chance pe
 const layoutMemo = { key: null, val: null };
 const LAYOUT_MAX_ITEMS = 10;  // per background, the scenes worth most per view; caps the search at 2^10 layouts
 function sceneWorth(st, base, bt, t) {
-  const lv = guideLevel(t.g, st), need = D.sceneViews[lv + 1] - (D.sceneViews[lv] || 0);
-  const g = evaluate(withChange(st, x => { x.guide[t.g.id] = lv + 1; }), base).total / bt - 1;
-  return { lv, next: lv + 1, need, gain: g, w: need > 0 ? Math.log1p(Math.max(0, g)) / need : 0 };
+  const lv = guideLevel(t.g, st), need = D.sceneViews[t.g.cap] - (D.sceneViews[lv] || 0);
+  const g = evaluate(withChange(st, x => { x.guide[t.g.id] = t.g.cap; }), base).total / bt - 1;
+  return { lv, next: t.g.cap, need, gain: g, w: need > 0 ? Math.log1p(Math.max(0, g)) / need : 0 };
 }
 function homeLayouts(st, base) {
   const { targets, locked } = sceneTargets(st);
   const bt = evaluate(st, base).total;
   const key = JSON.stringify([targets.map(t => [t.g.id, guideLevel(t.g, st), homeLv(st, t.h.id)]), bt]);
   if (layoutMemo.key === key) return Object.assign({ locked }, layoutMemo.val);
-  // scenes whose next level is worth under 0.01% (bonuses the rankings barely count) would only crowd the others
+  // scenes worth under 0.01% at max (bonuses the rankings barely count) would only crowd the others
   const ts = targets.map(t => Object.assign({}, t, sceneWorth(st, base, bt, t))).filter(t => t.gain > 1e-4);
   const speed = (set, n) => { const ps = set.length ? sceneSim(st, set, n) : []; return { ps, v: ps.reduce((a, p, i) => a + p * set[i].w, 0) }; };
   const bgs = [];
@@ -2903,7 +2903,7 @@ function sectionHome() {
   const block = (b, top) => `<div class="stack" style="gap:6px">
       <div class="row" style="justify-content:space-between"><h3>${top ? 'View ' : 'If you view '}${esc(b.name)}</h3><span class="muted small">≈ ${perHour(b.speed)} per hour</span></div>
       <div class="items">${b.rows.map(r => `<div class="item"><div class="nm"><b>${esc(r.t.h.name)}</b> <span class="pill hbk">Sc. ${r.t.scene}</span>${r.t.h.big ? ' <span class="pill">large spot</span>' : ''}<br>
-          <span class="muted">Lv ${r.t.lv} → ${r.t.next}: ${r.t.need} view${r.t.need === 1 ? '' : 's'}, ${fmtPct(r.t.gain)}</span></div>
+          <span class="muted">Lv ${r.t.lv} → ${r.t.next} (max): ${r.t.need} view${r.t.need === 1 ? '' : 's'}, ${fmtPct(r.t.gain)}</span></div>
         <div class="small" style="text-align:right"><b>${Math.round(r.p * 100)}%</b> per refresh<br><span class="muted">≈ ${fmtNum(r.refreshes)} refreshes (${hrs(r.refreshes)})</span></div></div>`).join('')}</div></div>`;
   const [first, ...rest] = L.bgs;
   f.style.display = first ? '' : 'none';
@@ -2911,7 +2911,7 @@ function sectionHome() {
       <div class="row" style="justify-content:space-between"><h2>Recommended layout</h2><span class="muted small">Handbook scenes</span></div>
       ${block(first, true)}${rest.map(b => block(b, false)).join('')}
       <p class="muted small" style="margin:0">Leave the other spots empty: extra items take these characters first or push them down the ranking.</p>
-      <p class="muted small" style="margin:0">Only the area you're viewing rolls scenes, every 5 minutes. Each layout is the fastest one for that area, counting what each scene's next Handbook level is worth, so enter level-ups under Handbook and this updates.</p>
+      <p class="muted small" style="margin:0">Only the area you're viewing rolls scenes, every 5 minutes. Each layout gives that area the most damage per refresh on average: each scene counts its gain up to max level spread over the views left. Enter level-ups under Handbook and this updates.</p>
     </section>` : '';
 }
 
