@@ -2949,7 +2949,9 @@ function refreshFeature() { if (ui.tab === 'up' && FEATURES[ui.cat] && ui.cat !=
    damage = K × fight value × ATK, with K from the Nov 24 recording: the planner's best team took 1,346w off a 1.39x boss
    in a full fight at normal speed, when fight value × ATK was 3.9749e70. Checked since: 7.06x and 7.53x bosses beaten
    with an estimate of 7.58x. Fights vary about ±1%; 2× speed cost ~16% in the recordings. */
-const BOSS_K = 1.346e72 / 3.9749e70, BOSS_X2 = 0.84, SPECIAL_FIGHT_S = 184;
+// Special Battle: its timer shows 3m 4s, but a 1.9y boss left at 26.3x HP (1.8737y dealt, Nov 29) matches the fight
+// model at 178.8 s of timer, so about 5 s of it isn't fighting (likely about 3:00 of fight after an intro)
+const BOSS_K = 1.346e72 / 3.9749e70, BOSS_X2 = 0.84, SPECIAL_FIGHT_S = 178.8;
 const BOSS_HP_KEY = 'chiipoke-next-boss';
 function strongestBoss() {
   const s2 = st.mode === 'boss' ? st : withChange(st, x => { x.mode = 'boss'; });
