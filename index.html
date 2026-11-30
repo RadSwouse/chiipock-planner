@@ -2619,8 +2619,8 @@ function gachaPool(kind, lv) {
 const gachaKey = it => it.type === 'kc' ? 'kc:' + it.id + ':' + it.star : it.type + ':' + it.id;
 /* What one more copy of each prize adds (relative to now). Weapons, tools and assists: a new one is owning it at Lv 1;
    otherwise a copy is its share of the next level (the game's copies-per-level table); a maxed one turns 5 spare copies
-   into 1 copy of the next one up. Keychains: only the equipped ones count (their star bonuses need it): copies merge
-   4 → 1 star up to ★4, so a ★r copy is 4^(r−1) ★1s; ★4 → ★5 also needs 2 other ★4 keychains, which aren't counted. */
+   into 1 copy of the next one up. Keychains: see the keychain part below (merges up to 7★, with the other keychains
+   a merge takes). Keychain values are growth rates (log), so a merge's gain spread over its pulls adds back up to it. */
 function gachaGains(st, base) {
   const cur = evaluate(st, base).total, g = {};
   if (!(cur > 0)) return g;
@@ -2661,17 +2661,40 @@ function gachaGains(st, base) {
   // a maxed item's copies become 1/5 of a copy of the next one up
   for (const it of D.gear.slice().sort((a, b) => b.id - a.id)) if (gearLv(st, it.kind, it.id) >= 100) g[it.kind + ':' + it.id] = (g[it.kind + ':' + (it.id + 1)] || 0) / 5;
   for (const a of D.assists.slice().sort((a, b) => b.id - a.id)) if (((st.assists[a.id] || {}).lv || 0) >= 100) g['assist:' + a.id] = (g['assist:' + (a.id + 1)] || 0) / 5;
+  /* Keychains: only equipped ones on the team give star bonuses. Merges (KeyholderRarityUp): 1★→2★→3★→4★ take 3 more
+     of the same keychain at that star; 4★→5★, 5★→6★ and 6★→7★ take 1 more of the same keychain at that star plus 2
+     other keychains of that star. So, in 1★ copies of the same keychain, a ★s copy is 4^(s−1) up to 4★, then 128,
+     256, 512 (two of the star below); the other keychains are counted in 4★ keychains (a 5★ one is 4, a 6★ one 16,
+     a 3★ one a quarter). Each equipped keychain's next merge is worth its gain, spread over the draws it takes on
+     average: the same-keychain copies at its drop rate, or, if they take longer, the other keychains still missing
+     after your unequipped ones (and their spare copies), from the drops of every keychain that isn't feeding its own
+     merge. The slower of the two is what each draw buys a share of. */
+  const KU = n => n <= 4 ? Math.pow(4, n - 1) : 2 * KU(n - 1), KF = n => Math.pow(4, n - 4);
+  const KO = n => n <= 4 ? 0 : 2 * KO(n - 1) + 2 * KF(n - 1);
+  const kcPool = gachaPool('kc', 0), ups = [], fed = new Set();
   for (const id in st.keychains) {
-    const s = st.keychains[id], s0 = +s.star || 0; if (!s.eq || s0 < 1 || !KEYCHAIN[id]) continue;
-    const dUp = s0 < 7 ? Math.max(0, rel(withChange(st, x => { x.keychains[id].star = s0 + 1; }))) : 0;
-    for (let r = 1; r <= 4; r++) {
-      let v = 0;
-      if (r > s0) v = Math.max(0, rel(withChange(st, x => { x.keychains[id].star = r; })));
-      else if (s0 < 4) v = dUp * Math.pow(4, r - 1) / (3 * Math.pow(4, s0 - 1));  // 4 of a star make 1 of the next
-      else if (s0 === 4) v = dUp * Math.pow(4, r - 1) / 64;  // 1 spare 4★ (= 64 1★s); the 2 other 4★s aren't counted
-      g['kc:' + id + ':' + r] = v;
-    }
+    const s = st.keychains[id], s0 = +s.star || 0; if (!s.eq || s0 < 1 || s0 >= 7 || !KEYCHAIN[id]) continue;
+    const dUp = Math.max(0, rel(withChange(st, x => { x.keychains[id].star = s0 + 1; })));
+    if (!(dUp > 0)) continue;
+    fed.add(+id);
+    const jump = {}; for (let r = s0 + 1; r <= 4; r++) jump[r] = Math.max(0, rel(withChange(st, x => { x.keychains[id].star = r; })));
+    ups.push({ id: +id, s0, L: Math.log1p(dUp), jump, same: Math.max(0, ((s0 < 4 ? 3 : 1) - (+s.copies || 0)) * KU(s0)),
+      other: s0 < 4 ? 0 : KO(s0) + 2 * KF(s0) });
   }
+  let have = 0; for (const id in st.keychains) { const s = st.keychains[id]; if (!s.eq && s.star >= 1) have += (1 + (+s.copies || 0)) * KF(+s.star); }
+  const short = Math.max(0, ups.reduce((a, u) => a + u.other, 0) - have);
+  const fuelRate = kcPool.reduce((a, it) => a + (fed.has(it.id) ? 0 : it.p * KF(it.star)), 0);
+  const add = (k, v) => { g[k] = (g[k] || 0) + v; };
+  for (const u of ups) {
+    const sameRate = kcPool.reduce((a, it) => a + (it.id === u.id ? it.p * KU(it.star) : 0), 0);
+    const tSame = u.same > 0 ? (sameRate > 0 ? u.same / sameRate : Infinity) : 0;
+    const tOther = u.other > 0 && short > 0 ? (fuelRate > 0 ? short / fuelRate : Infinity) : 0;
+    if (!(Math.max(tSame, tOther) > 0) || !isFinite(Math.max(tSame, tOther))) continue;  // ready to merge now, or out of reach
+    if (tSame >= tOther) { for (let r = 1; r <= 4; r++) add('kc:' + u.id + ':' + r, u.L * KU(r) / u.same); }
+    else for (const it of kcPool) if (!fed.has(it.id)) add('kc:' + it.id + ':' + it.star, u.L * KF(it.star) / short);
+  }
+  // a drop above your keychain's star (up to 4★) is that star outright
+  for (const u of ups) for (const r in u.jump) { const k = 'kc:' + u.id + ':' + r; g[k] = Math.max(g[k] || 0, Math.log1p(u.jump[r])); }
   return g;
 }
 /* expected gain per draw at a gacha level, and which prizes it comes from */
@@ -3214,7 +3237,7 @@ function gachaPrizeName(p) {
   return `${GEAR[p.type][p.id].name} ${p.star}★`;
 }
 function gachaPrizeNote(p) {
-  if (p.type === 'kc') { const s = st.keychains[p.id] || {}; return p.star > (s.star || 0) ? `yours is ${s.star}★` : `merge fuel for ${s.star}★ → ${s.star + 1}★`; }
+  if (p.type === 'kc') { const s = st.keychains[p.id] || {}; return !s.eq ? 'one of the other keychains a merge takes' : p.star > (s.star || 0) ? `yours is ${s.star}★` : `merge fuel for ${s.star}★ → ${s.star + 1}★`; }
   const lv = p.type === 'assist' ? ((st.assists[p.id] || {}).lv || 0) : gearLv(st, p.type, p.id);
   return !lv ? 'new' : lv >= 100 ? 'maxed: spare copies' : `Lv ${lv}`;
 }
@@ -3309,17 +3332,17 @@ function sectionGacha() {
     const rows = `<ol class="rank">${order.map((k, i) => `<li class="up${i === 0 ? ' top' : ''}">
         <span class="pos">${i + 1}</span>
         <div class="what"><div class="name">${GACHA_NAMES[k]}${k === 'kc' ? '' : ` <span class="pill">Lv ${G[k].lv}</span>`}</div><div class="act">${costText[k]}</div>${k === 'kc' ? '' : `<div class="act muted">${gachaLvLine(k)}</div>`}</div>
-        <div class="gain" title="Expected change in total damage per 1,500 gems">${fmtPct(per(k))}</div>
+        <div class="gain" title="Expected change in total damage per 1,500 gems">${fmtPct(Math.expm1(per(k)))}</div>
         <div class="bar" aria-hidden="true"><b style="width:${Math.max(2, Math.min(100, 100 * per(k) / (per(order[0]) || 1)))}%"></b></div>
         <div class="meta" style="flex-direction:column;align-items:flex-start;gap:2px"><span>per 1,500 gems${bannerText(per(k)) ? ' · ' + bannerText(per(k)) : ''}</span>
-          ${val[k].parts.slice(0, 3).map(p => `<span>${esc(gachaPrizeName(p))} (${esc(gachaPrizeNote(p))}): ${fmtPct(p.v * GACHA_DRAWS[k])}</span>`).join('')}</div>
+          ${val[k].parts.slice(0, 3).map(p => `<span>${esc(gachaPrizeName(p))} (${esc(gachaPrizeNote(p))}): ${fmtPct(Math.expm1(p.v * GACHA_DRAWS[k]))}</span>`).join('')}</div>
       </li>`).join('')}</ol>`;
     const plan = G.gems >= 1500 ? gachaPlan(st, gains, G.gems) : null;
     const planHtml = plan ? `<section class="card stack"><h2>Spending your ${gnum(G.gems)} gems</h2>
         <div class="items">${['wt', 'as', 'kc'].filter(k => plan.pulls[k]).map(k => `<div class="item"><div class="nm">${GACHA_NAMES[k]}</div>
           <div class="small" style="text-align:right">${k === 'kc' ? `${gnum(plan.pulls[k] * 5)} draws` : `${gnum(plan.pulls[k])} pull${plan.pulls[k] === 1 ? '' : 's'} of 35`} <span class="muted">· ${gnum(plan.pulls[k] * 1500)} gems</span></div></div>`).join('')}</div>
         ${plan.ups.length ? `<div class="small">Levels reached along the way: ${plan.ups.map(u => `${GACHA_NAMES[u.kind]} Lv ${u.lv} (after ${u.after} pulls)`).join(', ')}</div>` : ''}
-        <div class="result"><div><b>${fmtPct(plan.gain)}</b> expected damage${bannerText(plan.gain) ? ' · ' + bannerText(plan.gain) : ''}</div></div>
+        <div class="result"><div><b>${fmtPct(Math.expm1(plan.gain))}</b> expected damage${bannerText(Math.expm1(plan.gain)) ? ' · ' + bannerText(Math.expm1(plan.gain)) : ''}</div></div>
         <p class="muted small" style="margin:0">An average: luck decides the real result, most of all for rare prizes.${G.gems % 1500 ? ` ${gnum(G.gems % 1500)} gems are left over${G.gems % 1500 >= 300 ? ` (enough for ${Math.floor((G.gems % 1500) / 300)} Keychain draw${Math.floor((G.gems % 1500) / 300) === 1 ? '' : 's'})` : ''}.` : ''}</p></section>`
       : `<div class="empty">Enter your gems under <b>Your gacha levels & gems</b> below for a spending plan.</div>`;
     const lvCard = ['wt', 'as'].map(k => {
@@ -3333,8 +3356,8 @@ function sectionGacha() {
     }).join('');
     $('#feature').innerHTML = `<section class="card stack"><div class="row" style="justify-content:space-between"><h2>Where gems do the most</h2><span class="muted small">expected damage</span></div>
         ${rows}
-        ${order[0] === 'kc' ? '<p class="small" style="margin:0;color:var(--pink)">Keychain pulls are scored as progress toward star-ups of your equipped keychains: each copy counts for its share of the merge it feeds. The damage only arrives when a merge completes, so it comes in big jumps, not a little per pull.</p>' : ''}
-        <p class="muted small" style="margin:0">Only prizes that add damage as things stand are counted: a keychain you don\'t have equipped, or a new assist that would need a team slot, counts as nothing.</p></section>
+        ${order[0] === 'kc' ? '<p class="small" style="margin:0;color:var(--pink)">Keychain pulls are scored as progress toward the next merge of each equipped keychain on your team, up to 7★: its share of the copies that merge needs, or of the 2 other keychains of that star when those take longer to collect (your unequipped keychains count first). The damage only arrives when a merge completes, so it comes in big jumps, not a little per pull.</p>' : ''}
+        <p class="muted small" style="margin:0">Only prizes that add damage as things stand are counted: a keychain you don\'t have equipped only counts as one of the other keychains a merge takes, and a new assist that would need a team slot counts as nothing.</p></section>
       ${planHtml}
       <section class="card stack"><h2>Gacha levels</h2><div class="items">${lvCard}</div>
         <p class="muted small" style="margin:0">Free pulls: 3 a day on each (105 draws). Levels past 15 are assumed to take 20,000 draws each until checked.</p></section>`;
