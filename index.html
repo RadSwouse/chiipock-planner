@@ -2017,7 +2017,21 @@ function bestTeam(st, base, locked = {}, opts = {}) {
   if (chars.length < 6) return { error: `You need outfits for 6 different characters (you have ${chars.length}).` };
   const effects = buildEffects(st, context(st));
   const scratch = clone(st);
-  const score = team => { scratch.team = team; return evaluate(scratch, base, null, effects).battle; };
+  /* Little House: display bonuses that need a number of food specialties in the team (Yellow Chest 4+, Wall Clock
+     exactly 6, Decorative Flowers all one) only work for some teams, and the best display depends on which. Teams are
+     grouped by which of those conditions they meet; after a first look with your current display, each group is
+     rescored with the best display for its leading team, so a team that only wins with a different display (e.g. a
+     6-specialty team with Wall Clock) can be found. The winner comes back with its display. */
+  const tagConds = []; { const seen = new Set();
+    for (const t of D.treasures) { if (!(st.treasures[t.id] && st.treasures[t.id].lv >= 1)) continue;
+      for (const e of t.equip) { const c = e.cfx && D.cfx[e.cfx]; if (!c || !c.cond || c.cond.fn !== 'FormationCostumeCookingTagCount') continue;
+        const k = JSON.stringify(c.cond); if (!seen.has(k)) { seen.add(k); tagConds.push(c.cond); } } } }
+  const classOf = team => { const n = new Set(team.map(id => COSTUME[id].cook).filter(Boolean)).size; return tagConds.map(cd => condMet(cd, { distinctTags: n }) ? 1 : 0).join(''); };
+  const effC = {}, dispC = {}; let groupDisplays = null;
+  const effFor = team => (tagConds.length && effC[classOf(team)]) || effects;
+  const score = team => { scratch.team = team; return evaluate(scratch, base, null, effFor(team)).battle; };
+  const scoreNow = team => { scratch.team = team; return evaluate(scratch, base, null, effects).battle; };  // as you have it now
+  const sameEq = (a, b) => [1, 2, 3, 4, 5].every(sr => (+((a || {})[sr]) || 0) === (+((b || {})[sr]) || 0));
   // shortlist per character by solo score: that costume swapped into the current team for its character
   const K = 3, MAXLIST = 4;
   const cur = teamOf(st);
@@ -2034,18 +2048,40 @@ function bestTeam(st, base, locked = {}, opts = {}) {
     }
     lists[ch] = keep;
   }
-  let n = 0; const tops = [];  // the best TEAM_TOPS teams, re-checked below in every order
+  let n = 0; let tops = [];  // the best TEAM_TOPS teams, re-checked below in every order
   const K_TOPS = opts.tops || TEAM_TOPS;
   // the screen scores each team in one order: your current team's character order (others after), so a team isn't
   // judged in an order nobody would use
   const pos = ch => { const i = cur.findIndex(id => COSTUME[id].char === ch); return i < 0 ? 9 : i; };
   const inPattern = team => team.slice().sort((a, b) => pos(COSTUME[a].char) - pos(COSTUME[b].char));
-  for (const combo of combinations(chars, 6)) {
-    if (Object.keys(locked).some(ch => !combo.includes(+ch))) continue;
-    for (const team of cartesian(combo.map(ch => lists[ch]))) {
-      const t = score(inPattern(team)); n++;
-      if (tops.length < K_TOPS || t > tops[tops.length - 1].t) { tops.push({ t, team: team.slice() }); tops.sort((a, b) => b.t - a.t); if (tops.length > K_TOPS) tops.pop(); }
+  const screen = only => {  // only: rescore just the teams of these groups
+    const out = [], lead = {};
+    for (const combo of combinations(chars, 6)) {
+      if (Object.keys(locked).some(ch => !combo.includes(+ch))) continue;
+      for (const team of cartesian(combo.map(ch => lists[ch]))) {
+        const tm = inPattern(team); if (only && !only.has(classOf(tm))) continue;
+        const t = score(tm); n++;
+        if (tagConds.length) { const k = classOf(tm); if (!lead[k] || t > lead[k].t) lead[k] = { t, team: tm }; }
+        if (out.length < K_TOPS || t > out[out.length - 1].t) { out.push({ t, team: team.slice() }); out.sort((a, b) => b.t - a.t); if (out.length > K_TOPS) out.pop(); }
+      }
     }
+    return { out, lead };
+  };
+  const first = screen(); tops = first.out;
+  if (tagConds.length) {
+    // each group's best display, found on its leading team (opts.groupDisplays carries them between searches, e.g. the
+    // Trading Post's one per outfit); rescore the groups whose display differs from yours
+    const known = opts.groupDisplays || {};
+    for (const k in first.lead) {
+      if (!(k in known)) { const eq = bestDisplay(withChange(st, x => { x.team = first.lead[k].team.slice(); }), base, { quick: true }).eq; known[k] = sameEq(eq, st.treasureEq) ? null : eq; }
+      if (!known[k]) continue;
+      dispC[k] = known[k]; effC[k] = buildEffects(withChange(st, x => { x.treasureEq = known[k]; }), context(st));
+    }
+    if (Object.keys(effC).length) {
+      const re = screen(new Set(Object.keys(effC)));
+      tops = tops.filter(x => !effC[classOf(inPattern(x.team))]).concat(re.out).sort((a, b) => b.t - a.t).slice(0, K_TOPS);
+    }
+    groupDisplays = known;
   }
   // then every equip order of that team (specials fire in equip order at the start of a fight)
   // (averaged over a few slightly wobbled fights, so an order that only works when timing is exact loses out;
@@ -2072,7 +2108,7 @@ function bestTeam(st, base, locked = {}, opts = {}) {
     return runs.filter(r => r.total * ORDER_TIE >= top).sort((a, b) => a.spread - b.spread || b.total - a.total)[0];
   };
   const now = opts.skipNow ? [] : teamOf(st);
-  const curR = now.length === 6 ? robustRuns(() => score(now), 24) : null;  // more runs: a swingy current order needs them for a fair average
+  const curR = now.length === 6 ? robustRuns(() => scoreNow(now), 24) : null;  // more runs: a swingy current order needs them for a fair average
   let nowBest = now.length === 6 ? bestOrder(now) : null;
   // your own order stands unless another beats it by more than the model can resolve
   if (nowBest && nowBest.total <= curR.mean * ORDER_TIE) nowBest = { team: now.slice(), total: curR.mean, spread: curR.spread };
@@ -2082,7 +2118,12 @@ function bestTeam(st, base, locked = {}, opts = {}) {
     const bo = bestOrder(c.team, win ? win.total / ORDER_PRUNE : 0); if (bo && (!win || bo.total > win.total * ORDER_TIE)) win = bo;
   }
   if (!win) return { error: 'No team found.' };
-  return { team: win.team, total: win.total, spread: win.spread, evaluated: n, current: curR, reorder: nowBest };
+  // the display that goes with the winner (and with a reorder of your current outfits), if it isn't the one you have
+  const dispOf = team => { if (!tagConds.length || opts.skipNow) return null; const k = classOf(team);
+    const eq = dispC[k] ? bestDisplay(withChange(st, x => { x.team = team.slice(); x.treasureEq = dispC[k]; }), base, { quick: true }).eq : null;
+    return eq && !sameEq(eq, st.treasureEq) ? eq : null; };
+  return { team: win.team, total: win.total, spread: win.spread, evaluated: n, current: curR, reorder: nowBest,
+    display: dispOf(win.team), reorderDisplay: nowBest ? dispOf(nowBest.team) : null, groupDisplays };
 }
 /* Best 6 assists, the order to equip them in, and each character's keychain, chosen together: a keychain's star
    bonuses only count while its assist is equipped, so an assist that does little itself can be worth a slot for the
@@ -2356,7 +2397,7 @@ function keychainChallengers(st, base, eq) {
 /* Best item for every shelf, searched TOGETHER: the 5 shelves' display bonuses add up per stat into one multiplier,
    so each shelf's best pick depends on the others (with Poster and Star Sticker up, Red Sofa's ATK looks small, yet
    Red Sofa + Wall Shelves + Garland is the strongest set). Every combination is scored. */
-function bestDisplay(st, base) {
+function bestDisplay(st, base, opts = {}) {
   const ctx = context(st);
   const scratch = clone(st); scratch.treasureEq = {};
   const common = buildEffects(scratch, ctx);  // everything except display bonuses
@@ -2368,17 +2409,22 @@ function bestDisplay(st, base) {
   }
   let best = null, bestT = -1, n = 0;
   const pick = [];
-  const rec = i => {
-    if (i === shelves.length) {
-      const fx = common.concat(...pick.map(p => p.fx));
-      scratch.treasureEq = {}; shelves.forEach((sh, k) => { scratch.treasureEq[sh.sr] = pick[k].id; });
-      const v = evaluate(scratch, base, null, fx).total; n++;
-      if (v > bestT) { bestT = v; best = Object.assign({}, scratch.treasureEq); }
-      return;
-    }
-    for (const o of shelves[i].owned) { pick[i] = o; rec(i + 1); }
+  const tryPick = () => {
+    const fx = common.concat(...pick.map(p => p.fx));
+    scratch.treasureEq = {}; shelves.forEach((sh, k) => { scratch.treasureEq[sh.sr] = pick[k].id; });
+    const v = evaluate(scratch, base, null, fx).total; n++;
+    if (v > bestT) { bestT = v; best = Object.assign({}, scratch.treasureEq); }
   };
+  const rec = i => { if (i === shelves.length) return tryPick(); for (const o of shelves[i].owned) { pick[i] = o; rec(i + 1); } };
+  // quick (the team search): You Look Like only lifts one character, so it's picked after the other shelves, not with them
+  const s1 = opts.quick ? shelves.findIndex(sh => sh.sr === 1) : -1, all1 = s1 >= 0 ? shelves[s1].owned : null;
+  if (all1 && all1.length > 1) shelves[s1] = { sr: 1, owned: [all1.find(o => o.id == (st.treasureEq || {})[1]) || all1[0]] };
   rec(0);
+  if (all1 && all1.length > 1 && best) {
+    shelves[s1] = { sr: 1, owned: all1 };
+    shelves.forEach((sh, k) => { pick[k] = sh.owned.find(o => o.id == best[sh.sr]) || sh.owned[0]; });
+    for (const o of all1) { pick[s1] = o; tryPick(); }
+  }
   return { eq: best || {}, total: bestT, checked: n };
 }
 
@@ -2389,7 +2435,7 @@ function bestDisplay(st, base) {
    included), with your keychains as equipped, the same as the Outfits tab's search.
    Runs a step at a time after the quick list shows, and is remembered until something changes. */
 const tpCache = new Map();
-function tpBaseline(st, base) { const r = bestTeam(st, base); return r.error ? null : { team: r.team, total: r.total }; }
+function tpBaseline(st, base) { const r = bestTeam(st, base); return r.error ? null : { team: r.team, total: r.total, groupDisplays: r.groupDisplays }; }
 function tpTeamCheck(st, base, B0, cId) {
   const c = COSTUME[cId];
   const own = withChange(st, x => { x.costumes[cId] = { lv: 200, promo: 5 }; });
@@ -2398,7 +2444,7 @@ function tpTeamCheck(st, base, B0, cId) {
     const sc = s2 => evaluate(withChange(s2, x => { x.team = B0.team; }), base).battle;
     const bench = B0.total * sc(own) / sc(st);
     // on the team: the best team and order that include it
-    const r = bestTeam(own, base, { [c.char]: cId }, { skipNow: true });
+    const r = bestTeam(own, base, { [c.char]: cId }, { skipNow: true, groupDisplays: B0.groupDisplays || undefined });
     const joins = !r.error && r.total > bench * ORDER_TIE;
     return { bench: bench / B0.total - 1, team: joins ? r.team : null, spread: joins ? r.spread : 0,
       gain: (joins ? r.total : bench) / B0.total - 1, kc: joins ? tpKeychains(st, base, own, r.team) : null };
@@ -3764,17 +3810,22 @@ function renderTeamResult() {
   const reo = r.reorder && r.reorder.team.join() !== teamOf(st).join() && r.reorder.team.slice().sort().join() !== r.team.slice().sort().join() ? r.reorder : null;
   const cur = r.base0 || summary(st, base).total;
   const steady = sp => sp < 0.04 ? 'steady from fight to fight' : `can swing about ±${Math.round(sp * 50)}% from fight to fight (timing-sensitive)`;
+  const tName = (sr, id) => ((D.treasures.find(t => t.id == id) || {}).name || 'nothing').replace(D.treasureSeries[sr] + ': ', '');
+  const dispNote = eq => eq ? `<div class="small">Includes a Little House display change: ${[1, 2, 3, 4, 5].filter(sr => (+eq[sr] || 0) !== (+(st.treasureEq || {})[sr] || 0))
+    .map(sr => `${esc(D.treasureSeries[sr])}: ${esc(tName(sr, (st.treasureEq || {})[sr]))} → <b>${esc(tName(sr, eq[sr]))}</b>`).join(' · ')}</div>` : '';
   box.innerHTML = `<div class="result"><div><b>${fmtPct(r.gain)}</b> fight damage vs your current team · checked ${r.evaluated.toLocaleString('en-US')} teams and orders</div>
     <div class="small muted">This order: ${steady(r.spread || 0)}${r.current ? ` · yours now: ${steady(r.current.spread)}` : ''}.</div>
     <ol>${r.team.map(id => `<li>${esc(costumeName(COSTUME[id]))}</li>`).join('')}</ol>
+    ${dispNote(r.display)}
     ${r.gain < 1e-6 ? '<div class="small">Your team and order are already the best the planner can find. It treats orders within 2% as a tie, since that\'s as finely as its fight model matches real fights.</div>'
       : r.team.slice().sort().join() === teamOf(st).slice().sort().join() ? '<div class="small">Same outfits as now, in a better order.</div><div class="row"><button class="btn primary" id="use-team">Use this order</button></div>'
       : '<div class="row"><button class="btn primary" id="use-team">Use this team</button></div>'}</div>
     ${reo ? `<div class="result"><div>Or keep your outfits and only change the order: <b>${fmtPct(cur > 0 ? reo.total / cur - 1 : 0)}</b></div>
       <ol>${reo.team.map(id => `<li>${esc(costumeName(COSTUME[id]))}</li>`).join('')}</ol>
+      ${dispNote(r.reorderDisplay)}
       <div class="row"><button class="btn" id="use-order">Use this order</button></div></div>` : ''}`;
-  const ut = $('#use-team'); if (ut) ut.onclick = () => { const m = applyAndPredict(x => { x.team = r.team.slice(); }); ui.teamResult = null; changed('quiet'); sectionTeam(); renderRanking(); toast('Team updated' + statNote(m)); };
-  const uo = $('#use-order'); if (uo) uo.onclick = () => { st.team = reo.team.slice(); ui.teamResult = null; changed('quiet'); sectionTeam(); renderRanking(); toast('Order updated'); };
+  const ut = $('#use-team'); if (ut) ut.onclick = () => { const m = applyAndPredict(x => { x.team = r.team.slice(); if (r.display) x.treasureEq = Object.assign({}, r.display); }); ui.teamResult = null; changed('quiet'); sectionTeam(); renderRanking(); toast((r.display ? 'Team and Little House display updated' : 'Team updated') + statNote(m)); };
+  const uo = $('#use-order'); if (uo) uo.onclick = () => { st.team = reo.team.slice(); if (r.reorderDisplay) st.treasureEq = Object.assign({}, r.reorderDisplay); ui.teamResult = null; changed('quiet'); sectionTeam(); renderRanking(); toast(r.reorderDisplay ? 'Order and Little House display updated' : 'Order updated'); };
 }
 
 /* ======================= ASSISTS: best 6 and order ======================= */
