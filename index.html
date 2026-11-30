@@ -733,14 +733,30 @@ const condText = cd => {
 
 /* ---------------- effect inventory ----------------
    Each effect: {st, v, scope:'acct'|'char'|'assist', who, flat?, gate?} */
+/* Little House past Lv 300: the cap went to 400 in Oct 2026, after the datamine (which stops at 300). Estimated from the
+   in-game numbers in a Nov 2026 guide video: display bonuses double from Lv 300 to 400 (Garland only ×1.5), in a
+   straight line (Lv 320 showed ×1.2, Garland's ×1.1); owned bonuses showed ×1.28 at Lv 320 (Red Sofa and Garland
+   alike), taken as the same straight line (×2.4 at 400: only Lv 320 was shown, so the most uncertain part). Progress items (Red Sofa,
+   Lively Lights…): the progress cap grows by half (Red Sofa 100 → 110 outfits at Lv 320, 150 at Lv 400) and past the
+   old cap each step adds the same amount up to the new maximum (Red Sofa: +250% an outfit, 15a% at 110 outfits).
+   The Little House tab asks you to check one against the game once an item gets past Lv 300. */
+const TR_OLD_MAX = 300, TR_GROW_EQ = { 5004: 0.5 };
+const trGrow = (L, k = 1) => 1 + k * Math.max(0, L - TR_OLD_MAX) / 100;
+const TR_GROW_OWNED = 1.4;
+const trOwned = (p, s) => s.lv > TR_OLD_MAX ? fxVal(p.fx, TR_OLD_MAX) * group(p.promoG, 10) * trGrow(s.lv, TR_GROW_OWNED) : fxVal(p.fx, s.lv) * group(p.promoG, s.promo || 0);
 function cfxEffects(id, L, promoMul, out, src) {
   const c = D.cfx[id];
   if (!c || !c.fx) return;
   // Progress-scaled items evaluate their curve at your progress, capped by a maximum that grows with item level
   // (reproduces the verified in-game caps, e.g. Bead Cushion Lv44: 0.015 × 310 = 465%).
-  let v = c.ref === 'ContentsProgress'
-    ? fxVal(c.fx, Math.min(src.ctx.prog[c.prog] || 0, group(c.maxG, L)))
-    : fxVal(c.fx, L);
+  let v;
+  if (c.ref === 'ContentsProgress') {
+    const x = src.ctx.prog[c.prog] || 0, cap = group(c.maxG, L);
+    if (src.lvOver) {  // past Lv 300 (see TR_OLD_MAX)
+      const capL = cap * (1 + (src.lvOver - TR_OLD_MAX) / 200), max0 = fxVal(c.fx, cap), maxL = max0 * trGrow(src.lvOver, src.k || 1);
+      v = x <= cap ? fxVal(c.fx, x) : max0 + (maxL - max0) * Math.min(x - cap, capL - cap) / (capL - cap);
+    } else v = fxVal(c.fx, Math.min(x, cap));
+  } else v = fxVal(c.fx, L) * (src.lvOver ? trGrow(src.lvOver, src.k || 1) : 1);
   v *= promoMul;
   const base = { st: c.fx.st, v, src: src.key, cond: c.cond, cfx: true };
   if (c.target === 'Party') out.push(Object.assign(base, { scope: 'acct' }));
@@ -750,11 +766,11 @@ function cfxEffects(id, L, promoMul, out, src) {
 
 // display (equip) bonus of one Little House item
 function treasureEquipEffects(st, t, ctx, out) {
-  const s = st.treasures[t.id];
+  const s = st.treasures[t.id], over = s.lv > TR_OLD_MAX, L = Math.min(s.lv, TR_OLD_MAX), k = TR_GROW_EQ[t.id] || 1;
   for (const e of t.equip) {
-    const pm = group(e.promoG, s.promo || 0) || 1;
-    if (e.cfx) cfxEffects(e.cfx, s.lv, pm, out, { key: 'treq:' + t.id, ctx });
-    else out.push({ st: e.fx.st, v: fxVal(e.fx, s.lv) * pm, scope: 'acct', src: 'treq:' + t.id });
+    const pm = group(e.promoG, over ? 10 : (s.promo || 0)) || 1;
+    if (e.cfx) cfxEffects(e.cfx, L, pm, out, { key: 'treq:' + t.id, ctx, lvOver: over ? s.lv : 0, k });
+    else out.push({ st: e.fx.st, v: fxVal(e.fx, L) * pm * trGrow(s.lv, k), scope: 'acct', src: 'treq:' + t.id });
   }
   return out;
 }
@@ -803,7 +819,7 @@ function buildEffects(st, ctx, opts) {
   for (const id in st.treasures) {
     const t = TREASURE[id], s = st.treasures[id];
     if (!t || !(s.lv >= 1)) continue;
-    for (const p of t.pos) out.push({ st: p.fx.st, v: fxVal(p.fx, s.lv) * group(p.promoG, s.promo || 0), scope: 'acct', src: 'tr:' + id });
+    for (const p of t.pos) out.push({ st: p.fx.st, v: trOwned(p, s), scope: 'acct', src: 'tr:' + id });
     if (st.treasureEq[t.series] == id) treasureEquipEffects(st, t, ctx, out);
   }
   // training (Training + Super Training) and study trees
@@ -1722,23 +1738,37 @@ function keychainCandidates(st, base, bt) {
 }
 function treasureCandidates(st, base, bt) {
   const out = [];
+  // a level-up can pay off through a different display (and the weapon it needs), e.g. Fluffy Sofa's levels while Red
+  // Sofa is on display: each is judged on the best of your layout, the best layout, and the best layout with that
+  // item on its shelf (with the weapon it needs), before and after
+  const LB = D.treasures.some(t => st.treasures[t.id] && st.treasures[t.id].lv >= 1) ? bestLayout(st, base) : null;
+  const layoutsFor = t => {
+    const out2 = [{ eq: st.treasureEq, w: null }];
+    if (!LB) return out2;
+    out2.push({ eq: LB.eq, w: LB.weapon });
+    const c = t.equip.map(e => e.cfx && D.cfx[e.cfx]).find(c => c && c.cond && c.cond.fn === 'FormationWeaponRarity');
+    out2.push({ eq: Object.assign({}, LB.eq, { [t.series]: t.id }), w: c ? (LB.weaponFor[c.cond.vals[0] + 1] || LB.weapon) : LB.weapon, on: true });
+    return out2;
+  };
+  const bestOf = (s2, ls) => { let b = null; for (const l of ls) { const v = evaluate(withChange(s2, x => { x.treasureEq = Object.assign({}, l.eq); if (l.w) x.weaponEq = l.w; }), base).total; if (!b || v > b.v) b = { v, l }; } return b; };
+  const lookNote = (t, b) => b.l.on && st.treasureEq[t.series] != t.id ? `counted on display${b.l.w && b.l.w !== st.weaponEq ? ` with ${GEAR.weapon[b.l.w].name} (${GEAR.weapon[b.l.w].star}★) equipped` : ''}, where it would do the most` : '';
   for (const t of D.treasures) {
     const s = st.treasures[t.id];
     if (!s || !(s.lv >= 1)) continue;
-    const promo = s.promo || 0, cap = 100 + 20 * promo;
+    const promo = s.promo || 0, cap = Math.min(100 + 20 * promo, TR_OLD_MAX);  // costs past Lv 300 aren't in the data
     if (s.lv < cap) {
-      const ap = x => { x.treasures[t.id].lv = s.lv + 1; }, st2 = withChange(st, ap);
+      const ap = x => { x.treasures[t.id].lv = s.lv + 1; }, st2 = withChange(st, ap), ls = layoutsFor(t), b0 = bestOf(st, ls), b1 = bestOf(st2, ls);
       out.push({ apply: ap, cat: 'house', key: 'tr:' + t.id + ':lv', name: t.name, action: `Lv ${s.lv} → ${s.lv + 1}`,
-        gain: gainOf(base, bt, st2), cost: { res: 'button', n: expCost(t.expGroup, s.lv, s.lv + 1) } });
+        gain: b1.v / b0.v - 1, cost: { res: 'button', n: expCost(t.expGroup, s.lv, s.lv + 1) }, note: lookNote(t, b1) });
     }
     if (promo < 10) {
       // same footing as food caps: value of the raise once the item is at its cap and the new levels are filled
       const atCap = s.lv >= cap ? st : withChange(st, x => { x.treasures[t.id].lv = cap; });
-      const atCapT = s.lv >= cap ? bt : evaluate(atCap, base).total;
       const st2 = withChange(atCap, x => { x.treasures[t.id].promo = promo + 1; x.treasures[t.id].lv = cap + 20; });
+      const ls = layoutsFor(t), b0 = bestOf(atCap, ls), b1 = bestOf(st2, ls), ln = lookNote(t, b1);
       out.push({ apply: x => { x.treasures[t.id].promo = promo + 1; }, cat: 'house', key: 'tr:' + t.id + ':promo', name: t.name, action: `Raise cap ${cap} → ${cap + 20}`,
-        gain: gainOf(base, atCapT, st2), cost: { res: 'bhouse', n: D.treasurePromo[promo] },
-        note: (s.lv < cap ? `reach Lv ${cap} first (${fmtNum(expCost(t.expGroup, s.lv, cap) || 0)} buttons) · ` : '')
+        gain: b1.v / b0.v - 1, cost: { res: 'bhouse', n: D.treasurePromo[promo] },
+        note: (ln ? ln + ' · ' : '') + (s.lv < cap ? `reach Lv ${cap} first (${fmtNum(expCost(t.expGroup, s.lv, cap) || 0)} buttons) · ` : '')
           + `then ${fmtNum(expCost(t.expGroup, cap, cap + 20) || 0)} buttons to fill the new levels` });
     }
   }
@@ -2428,6 +2458,38 @@ function bestDisplay(st, base, opts = {}) {
   return { eq: best || {}, total: bestT, checked: n };
 }
 
+
+/* Little House and weapon together. Fluffy Sofa only works with exactly a 5★ weapon and Star Sticker with exactly a 7★,
+   so the best display can mean equipping a different weapon. A weapon's equip ATK adds to every owned weapon's owned
+   ATK (one pool), so swapping to a 5★ costs (owned + 5★ equip) ÷ (owned + best equip), and a high-level Fluffy Sofa
+   can more than make up for it. Tries your equipped weapon, your best weapon overall and your best of each star a
+   display bonus asks for, each with its best display. Remembered until something changes. */
+const layoutMemo2 = { key: null, val: null };
+function bestLayout(st, base) {
+  const key = JSON.stringify(st);
+  if (layoutMemo2.key === key && layoutMemo2.base === base) return layoutMemo2.val;
+  const cur = gearEq(st, 'weapon'), inv = gearInv(st, 'weapon');
+  const stars = new Set();
+  for (const t of D.treasures) { if (!(st.treasures[t.id] && st.treasures[t.id].lv >= 1)) continue;
+    for (const e of t.equip) { const c = e.cfx && D.cfx[e.cfx]; if (c && c.cond && c.cond.fn === 'FormationWeaponRarity') stars.add(c.cond.vals[0] + 1); } }
+  const byStar = {}; let bestAny = null;
+  if (cur) for (const id in inv) {
+    const g = GEAR.weapon[id]; if (!g || gearLv(st, 'weapon', id) < 1) continue;
+    const t = evaluate(withChange(st, x => { x.weaponEq = +id; }), base).total;
+    if (!bestAny || t > bestAny.t) bestAny = { id: +id, t };
+    if (stars.has(g.star) && (!byStar[g.star] || t > byStar[g.star].t)) byStar[g.star] = { id: +id, t };
+  }
+  const cands = [...new Set([cur && cur.id, bestAny && bestAny.id, ...Object.values(byStar).map(x => x.id)].filter(Boolean))];
+  let win = null;
+  for (const w of cands.length ? cands : [null]) {
+    const s2 = w ? withChange(st, x => { x.weaponEq = w; }) : st;
+    const r = bestDisplay(s2, base, { quick: true });
+    if (!win || r.total > win.total) win = { w, eq: r.eq, total: r.total };
+  }
+  const val = { eq: win.eq, total: win.total, weapon: win.w && cur && win.w !== cur.id ? win.w : null, weaponFor: Object.fromEntries(Object.entries(byStar).map(([k, v]) => [k, v.id])) };
+  layoutMemo2.key = key; layoutMemo2.base = base; layoutMemo2.val = val;
+  return val;
+}
 
 /* Trading Post team search (Boss Fights): an outfit's real value on the team can need a different team and order
    (Fantasy Usagi only beat Fantasy Kurimanju once Rakko led and Shisa went last), so each outfit is checked with the
@@ -3492,7 +3554,7 @@ function editHouse() {
     const cfx = t.equip[0] && t.equip[0].cfx && D.cfx[t.equip[0].cfx];
     const need = cfx && cfx.cond ? condText(cfx.cond) : (cfx && cfx.ref === 'ContentsProgress' ? 'display bonus grows with your progress' : '');
     return `<div class="item${s.lv ? '' : ' off'}"><div class="nm">${esc(t.name)}${need ? `<br><span class="muted">${esc(need)}</span>` : ''}</div>
-      <div class="ctl">${numInput('tr-lv-' + t.id, s.lv || 0, 0, 300, 'Lv')}${numInput('tr-pr-' + t.id, s.promo || 0, 0, 10, 'Promo')}
+      <div class="ctl">${numInput('tr-lv-' + t.id, s.lv || 0, 0, 400, 'Lv')}${numInput('tr-pr-' + t.id, s.promo || 0, 0, 15, 'Promo')}
       <label for="tr-eq-${t.id}"><input type="radio" name="tr-eq-${sr}" id="tr-eq-${t.id}"${st.treasureEq[sr] == t.id ? ' checked' : ''}${s.lv ? '' : ' disabled'}>Shown</label></div></div>`;
   }).join('')}</div>`).join('');
   return { title: 'Lv 0 means not owned. "Shown" is the one item displayed on each shelf.', count: `${owned} of ${D.treasures.length} owned`, body };
@@ -3672,10 +3734,10 @@ function onEdit(e) {
   } else if ((m = id.match(/^tr-(lv|pr|eq)-(\d+)$/))) {
     const t = TREASURE[m[2]];
     const s = st.treasures[m[2]] || { lv: 0, promo: 0 };
-    if (m[1] === 'lv') s.lv = clampInt(el.value, 0, 300);
-    else if (m[1] === 'pr') s.promo = clampInt(el.value, 0, 10);
+    if (m[1] === 'lv') s.lv = clampInt(el.value, 0, 400);
+    else if (m[1] === 'pr') s.promo = clampInt(el.value, 0, 15);
     else if (el.checked) st.treasureEq[t.series] = t.id;
-    if (s.lv > 100 + 20 * s.promo) { s.promo = Math.min(10, Math.ceil((s.lv - 100) / 20)); const p = $('#tr-pr-' + m[2]); if (p) p.value = s.promo; }
+    if (s.lv > 100 + 20 * s.promo) { s.promo = Math.min(15, Math.ceil((s.lv - 100) / 20)); const p = $('#tr-pr-' + m[2]); if (p) p.value = s.promo; }
     if (s.lv >= 1) st.treasures[m[2]] = s;
     else { delete st.treasures[m[2]]; if (st.treasureEq[t.series] == t.id) delete st.treasureEq[t.series]; }
     const r = $('#tr-eq-' + m[2]); if (r) r.disabled = !(s.lv >= 1);
@@ -3974,22 +4036,34 @@ function sectionHouse() {
     </div></details>`;
   if (!any) { f.innerHTML = '<div class="empty">Add the little-house items you own under <b>Your little house</b> below, and the best item for each shelf will show here.</div>' + cond; bindCond(); return; }
   const cur = summary(st, base).ranked;
-  const r = bestDisplay(st, base);
+  const r = bestLayout(st, base);
   const gain = cur > 0 ? r.total / cur - 1 : 0;
-  const same = Object.keys(r.eq).every(sr => st.treasureEq[sr] == r.eq[sr]);
+  const same = !r.weapon && Object.keys(r.eq).every(sr => st.treasureEq[sr] == r.eq[sr]);
+  const wNow = gearEq(st, 'weapon'), wNew = r.weapon && GEAR.weapon[r.weapon];
+  const wNeed = wNew && [1, 2, 3, 4, 5].map(sr => TREASURE[r.eq[sr]]).find(t => t && t.equip.some(e => { const c = e.cfx && D.cfx[e.cfx]; return c && c.cond && c.cond.fn === 'FormationWeaponRarity' && c.cond.vals[0] + 1 === wNew.star; }));
+  const weaponRow = wNew ? `<div class="item"><div class="nm"><b>Weapon</b><br><span class="muted">now: ${esc(wNow.name)} ${wNow.star}★</span></div>
+      <div class="small" style="text-align:right">${esc(wNew.name)} ${wNew.star}★ <span class="muted">Lv ${gearLv(st, 'weapon', wNew.id)}</span>${wNeed ? `<br><span class="muted">${esc(wNeed.name)} needs a ${wNew.star}★ weapon</span>` : ''}</div></div>` : '';
+  // past Lv 300 the bonuses are estimates (TR_OLD_MAX): show what to compare in the game
+  const over = D.treasures.filter(t => st.treasures[t.id] && st.treasures[t.id].lv > TR_OLD_MAX);
+  const overNote = over.length ? `<div class="small" style="color:var(--pink)">Check against the game: bonuses past Lv 300 are estimates (from a Nov 2026 guide video, not the game's data). If any of these differs from the item's info screen, the estimate needs correcting: ${over.map(t => {
+      const sv = st.treasures[t.id], eqFx = treasureEquipEffects(st, t, context(st), []), own = t.pos.map(p => `${SHORT[p.fx.st] || p.fx.st} +${fmtNum(trOwned(p, sv) * 100)}%`).join(', ');
+      return `${esc(t.name)} Lv ${sv.lv}: display ${eqFx.map(e => `${SHORT[e.st] || e.st} +${fmtNum(e.v * 100)}%`).join(', ')} · owned ${own}`; }).join('; ')}.</div>` : '';
   f.innerHTML = `<section class="card stack">
       <div class="row" style="justify-content:space-between"><h2>What to display</h2><span class="muted small">one per shelf</span></div>
       <div class="items">${[1, 2, 3, 4, 5].map(sr => { const id = r.eq[sr]; const t = id && TREASURE[id]; const now = TREASURE[st.treasureEq[sr]];
         const c = t && t.equip[0] && t.equip[0].cfx && D.cfx[t.equip[0].cfx];
         const unmet = c && c.cond && !condMet(c.cond, context(withChange(st, x => { x.treasureEq[sr] = id; })));
         return `<div class="item"><div class="nm"><b>${esc(D.treasureSeries[sr])}</b>${now && now.id !== id ? `<br><span class="muted">now: ${esc(now.name)}</span>` : ''}</div>
-          <div class="small" style="text-align:right">${t ? `${esc(t.name)} <span class="muted">Lv ${st.treasures[id].lv}</span>${unmet ? `<br><span style="color:var(--pink)">${esc(condText(c.cond))}</span>` : ''}` : '<span class="muted">none owned</span>'}</div></div>`; }).join('')}</div>
+          <div class="small" style="text-align:right">${t ? `${esc(t.name)} <span class="muted">Lv ${st.treasures[id].lv}</span>${unmet && !wNew ? `<br><span style="color:var(--pink)">${esc(condText(c.cond))}</span>` : ''}` : '<span class="muted">none owned</span>'}</div></div>`; }).join('')}</div>
+      ${weaponRow ? `<div class="items">${weaponRow}</div>` : ''}
       ${same ? '<div class="result">You already display the best item on every shelf.</div>'
-        : `<div class="result"><div><b>${fmtPct(gain)}</b> total damage vs what you display now</div>
-          <div class="row"><button class="btn primary" id="use-house">I've displayed these</button></div></div>`}
+        : `<div class="result"><div><b>${fmtPct(gain)}</b> total damage vs what you display now${wNew ? ', with the weapon swap' : ''}</div>
+          <div class="row"><button class="btn primary" id="use-house">${wNew ? "I've made these changes" : "I've displayed these"}</button></div></div>`}
+      ${wNew ? '<p class="muted small" style="margin:0">The weapon you equip adds its equip ATK to the owned ATK of every weapon you have, so a lower-star weapon only loses that difference, and the display bonus it switches on can be worth more.</p>' : ''}
+      ${overNote}
     </section>` + cond;
   const btn = $('#use-house');
-  if (btn) btn.onclick = () => { const m = applyAndPredict(x => { Object.assign(x.treasureEq, r.eq); }); changed('quiet'); sectionHouse(); renderEditor(); renderRanking(); toast('Display updated' + statNote(m)); };
+  if (btn) btn.onclick = () => { const m = applyAndPredict(x => { Object.assign(x.treasureEq, r.eq); if (r.weapon) x.weaponEq = r.weapon; }); changed('quiet'); sectionHouse(); renderEditor(); renderRanking(); toast((r.weapon ? 'Display and weapon updated' : 'Display updated') + statNote(m)); };
   bindCond();
 }
 function bindCond() {
