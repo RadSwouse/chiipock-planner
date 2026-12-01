@@ -743,7 +743,14 @@ const condText = cd => {
 const TR_OLD_MAX = 300, TR_GROW_EQ = { 5004: 0.5 };
 const trGrow = (L, k = 1) => 1 + k * Math.max(0, L - TR_OLD_MAX) / 100;
 const TR_GROW_OWNED = 1.4;
-const trOwned = (p, s) => s.lv > TR_OLD_MAX ? fxVal(p.fx, TR_OLD_MAX) * group(p.promoG, 10) * trGrow(s.lv, TR_GROW_OWNED) : fxVal(p.fx, s.lv) * group(p.promoG, s.promo || 0);
+const trOwned = (p, s) => s.lv > TR_OLD_MAX ? fxVal(p.fx, TR_OLD_MAX) * group(p.promoG, 10) * trGrow(s.lv, TR_GROW_OWNED) : fxVal(p.fx, s.lv) * group(p.promoG, Math.min(s.promo || 0, 10));
+/* Costs past Lv 300 aren't in the game data either. Buttons: every level from 100 to 300 costs exactly 2% more than the
+   one before, in all five cost groups, so that's carried on to Lv 400. Cap raises: the Nov 2026 guide video shows 18 big
+   candies at Lv 300 and 21 at Lv 320; the rest assume the same +3 a raise. All estimates: check them in the game. */
+const TR_EST_PROMO = [18, 21, 24, 27, 30], TR_MAX = 400;
+for (const g of [91, 92, 93, 94, 95]) { const t = D.exp[g];
+  if (t && t.length === 301) { let c = t[300] - t[299]; for (let L = 300; L < TR_MAX; L++) { c *= 1.02; t[L + 1] = t[L] + Math.round(c); } } }
+if (D.treasurePromo.length === 10) D.treasurePromo.push(...TR_EST_PROMO);
 function cfxEffects(id, L, promoMul, out, src) {
   const c = D.cfx[id];
   if (!c || !c.fx) return;
@@ -768,7 +775,7 @@ function cfxEffects(id, L, promoMul, out, src) {
 function treasureEquipEffects(st, t, ctx, out) {
   const s = st.treasures[t.id], over = s.lv > TR_OLD_MAX, L = Math.min(s.lv, TR_OLD_MAX), k = TR_GROW_EQ[t.id] || 1;
   for (const e of t.equip) {
-    const pm = group(e.promoG, over ? 10 : (s.promo || 0)) || 1;
+    const pm = group(e.promoG, over ? 10 : Math.min(s.promo || 0, 10)) || 1;
     if (e.cfx) cfxEffects(e.cfx, L, pm, out, { key: 'treq:' + t.id, ctx, lvOver: over ? s.lv : 0, k });
     else out.push({ st: e.fx.st, v: fxVal(e.fx, L) * pm * trGrow(s.lv, k), scope: 'acct', src: 'treq:' + t.id });
   }
@@ -1738,6 +1745,11 @@ function keychainCandidates(st, base, bt) {
 }
 function treasureCandidates(st, base, bt) {
   const out = [];
+  // the button plan: when another setup pulls ahead within your days, its items' levels are worth what the whole plan
+  // averages (per button for levels, per big candy for cap raises), since most add little on their own until the switch
+  const HP = housePlan(st, base), tg = HP && HP.target;
+  const planFor = (id, s) => { if (!tg || !tg.ids.includes(id)) return null; const e = tg.P.end.treasures[id];
+    return { lv: e.lv, promo: e.promo || 0, g: tg.gAvg, gK: tg.gAvgK, note: `on the way to your long-term setup (${tg.label}); counted at the plan's average` }; };
   // a level-up can pay off through a different display (and the weapon it needs), e.g. Fluffy Sofa's levels while Red
   // Sofa is on display: each is judged on the best of your layout, the best layout, and the best layout with that
   // item on its shelf (with the weapon it needs), before and after
@@ -1755,21 +1767,25 @@ function treasureCandidates(st, base, bt) {
   for (const t of D.treasures) {
     const s = st.treasures[t.id];
     if (!s || !(s.lv >= 1)) continue;
-    const promo = s.promo || 0, cap = Math.min(100 + 20 * promo, TR_OLD_MAX);  // costs past Lv 300 aren't in the data
+    const promo = s.promo || 0, cap = Math.min(100 + 20 * promo, TR_MAX), est = s.lv >= TR_OLD_MAX ? 'cost past Lv 300 is an estimate' : '';
+    const pl = planFor(t.id, s);  // part of the button plan's long-term target
     if (s.lv < cap) {
       const ap = x => { x.treasures[t.id].lv = s.lv + 1; }, st2 = withChange(st, ap), ls = layoutsFor(t), b0 = bestOf(st, ls), b1 = bestOf(st2, ls);
+      const n = expCost(t.expGroup, s.lv, s.lv + 1), g0 = b1.v / b0.v - 1, gP = pl && pl.lv > s.lv ? Math.expm1(pl.g * n) : 0;
       out.push({ apply: ap, cat: 'house', key: 'tr:' + t.id + ':lv', name: t.name, action: `Lv ${s.lv} → ${s.lv + 1}`,
-        gain: b1.v / b0.v - 1, cost: { res: 'button', n: expCost(t.expGroup, s.lv, s.lv + 1) }, note: lookNote(t, b1) });
+        gain: Math.max(g0, gP), cost: { res: 'button', n }, note: [gP > g0 ? pl.note : lookNote(t, b1), est].filter(Boolean).join(' · ') });
     }
-    if (promo < 10) {
+    if (promo < D.treasurePromo.length && cap < TR_MAX) {
       // same footing as food caps: value of the raise once the item is at its cap and the new levels are filled
       const atCap = s.lv >= cap ? st : withChange(st, x => { x.treasures[t.id].lv = cap; });
       const st2 = withChange(atCap, x => { x.treasures[t.id].promo = promo + 1; x.treasures[t.id].lv = cap + 20; });
-      const ls = layoutsFor(t), b0 = bestOf(atCap, ls), b1 = bestOf(st2, ls), ln = lookNote(t, b1);
+      const ls = layoutsFor(t), b0 = bestOf(atCap, ls), b1 = bestOf(st2, ls);
+      const g0 = b1.v / b0.v - 1, gP = pl && pl.promo > promo ? Math.expm1(pl.gK * D.treasurePromo[promo]) : 0;
+      const ln = gP > g0 ? pl.note : lookNote(t, b1), est2 = cap >= TR_OLD_MAX ? 'costs past Lv 300 are estimates' : '';
       out.push({ apply: x => { x.treasures[t.id].promo = promo + 1; }, cat: 'house', key: 'tr:' + t.id + ':promo', name: t.name, action: `Raise cap ${cap} → ${cap + 20}`,
-        gain: b1.v / b0.v - 1, cost: { res: 'bhouse', n: D.treasurePromo[promo] },
+        gain: Math.max(g0, gP), cost: { res: 'bhouse', n: D.treasurePromo[promo] },
         note: (ln ? ln + ' · ' : '') + (s.lv < cap ? `reach Lv ${cap} first (${fmtNum(expCost(t.expGroup, s.lv, cap) || 0)} buttons) · ` : '')
-          + `then ${fmtNum(expCost(t.expGroup, cap, cap + 20) || 0)} buttons to fill the new levels` });
+          + `then ${fmtNum(expCost(t.expGroup, cap, cap + 20) || 0)} buttons to fill the new levels` + (est2 ? ' · ' + est2 : '') });
     }
   }
   return out;
@@ -2466,7 +2482,7 @@ function bestDisplay(st, base, opts = {}) {
    display bonus asks for, each with its best display. Remembered until something changes. */
 const layoutMemo2 = { key: null, val: null };
 function bestLayout(st, base) {
-  const key = JSON.stringify(st);
+  const key = JSON.stringify(Object.assign({}, st, { house: undefined }));
   if (layoutMemo2.key === key && layoutMemo2.base === base) return layoutMemo2.val;
   const cur = gearEq(st, 'weapon'), inv = gearInv(st, 'weapon');
   const stars = new Set();
@@ -2486,7 +2502,7 @@ function bestLayout(st, base) {
     const r = bestDisplay(s2, base, { quick: true });
     if (!win || r.total > win.total) win = { w, eq: r.eq, total: r.total };
   }
-  const val = { eq: win.eq, total: win.total, weapon: win.w && cur && win.w !== cur.id ? win.w : null, weaponFor: Object.fromEntries(Object.entries(byStar).map(([k, v]) => [k, v.id])) };
+  const val = { eq: win.eq, total: win.total, weapon: win.w && cur && win.w !== cur.id ? win.w : null, weaponFor: Object.fromEntries(Object.entries(byStar).map(([k, v]) => [k, v.id])), bestW: bestAny ? bestAny.id : null };
   layoutMemo2.key = key; layoutMemo2.base = base; layoutMemo2.val = val;
   return val;
 }
@@ -2887,6 +2903,7 @@ function normalize(s) {
   o.progress = Object.assign({ weeding: 0, kitchen: 0 }, o.progress || {});
   for (const k of ['costumes', 'assists', 'foods', 'keychains', 'treasures', 'treasureEq', 'guide', 'stack', 'training', 'study', 'home', 'booths']) o[k] = o[k] || {};
   o.candy = Object.assign({ have: 20, days: 3, rate: 0 }, o.candy || {});
+  o.house = Object.assign({ candies: 0, days: 7, rate: 0, have: 0 }, o.house || {});
   o.gacha = { wt: Object.assign({ lv: 1, prog: 0 }, (o.gacha || {}).wt), as: Object.assign({ lv: 1, prog: 0 }, (o.gacha || {}).as), gems: +(o.gacha || {}).gems || 0 };
   o.statsAuto = o.statsAuto || {};
   if (o.mode !== 'boss' && o.mode !== 'power') o.mode = 'boss';  // Mixed and Mob waves were retired (Nov 24)
@@ -3084,14 +3101,231 @@ function refreshFeature() { if (ui.tab === 'up' && FEATURES[ui.cat] && ui.cat !=
 // model at 178.8 s of timer, so about 5 s of it isn't fighting (likely about 3:00 of fight after an intro)
 const BOSS_K = 1.346e72 / 3.9749e70, BOSS_X2 = 0.84, SPECIAL_FIGHT_S = 178.8;
 const BOSS_HP_KEY = 'chiipoke-next-boss';
-function strongestBoss() {
+const spMemo = { key: null, base: null, val: null };
+function specialBattle() {  // strongest boss (normal fight) and Special Battle boss you can beat, live state
   const s2 = st.mode === 'boss' ? st : withChange(st, x => { x.mode = 'boss'; });
-  if (teamOf(s2).length < 6 || !(+st.stats.atk > 0)) return '';
+  if (teamOf(s2).length < 6 || !(+st.stats.atk > 0)) return null;
+  const key = JSON.stringify(Object.assign({}, st, { house: undefined }));
+  if (spMemo.key === key && spMemo.base === base) return spMemo.val;
   const hp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 16).mean * (+st.stats.atk);
   // Special Battle: the same fight run for its 3m 4s timer. The fight value is damage per second, so the total scales
   // by the longer window (buffs and debuffs stay stacked longer, so per second it comes out higher too)
   const F0 = TIMING.fight, F1 = SPECIAL_FIGHT_S - FIGHT_LEAD; TIMING.fight = F1;
   let sp; try { sp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 16).mean * (+st.stats.atk) * F1 / F0; } finally { TIMING.fight = F0; }
+  spMemo.key = key; spMemo.base = base; spMemo.val = { hp, sp };
+  return spMemo.val;
+}
+/* Special Battle "Boss Battle" (the game's SubHunt 13): [boss HP, Little Buttons for a win] for levels 1–200, from
+   SubHuntStage, HuntEnemyStatus and Reward. Tickets: 2 a day plus 1 from an ad, so 3 wins a day at the highest level
+   you beat. Your level is taken as the highest whose boss is within your Special Battle estimate (Stats tab); if you're
+   a few levels behind that, type your own buttons a day. (Levels 2 and 3 list odd HP in the data: 8,770 and 13,300.) */
+const SB_BOSS = [[1.25e13,100],[8770,110],[1.33e04,121],[1.22e15,133],[4e15,146],[1.26e16,160],[7.28e16,176],[2.26e17,193],[7.02e17,212],[3.8e18,233],[9.96e18,256],[4.63e19,281],[1.2e20,309],[5.58e20,339],[1.3e21,372],[3.15e21,409],[1.35e22,449],[2.66e22,493],[5.23e22,542],[1.9e23,596],[3.73e23,625],[1.35e24,656],[2.66e24,688],[9.65e24,722],[1.9e25,758],[3.73e25,795],[1.35e26,834],[2.66e26,875],[5.24e26,918],[1.9e27,963],[3.73e27,1011],[1.35e28,1061],[2.66e28,1114],[9.65e28,1169],[1.9e29,1227],[3.73e29,1288],[1.35e30,1352],[2.66e30,1419],[5.24e30,1489],[1.9e31,1563],[3.73e31,1594],[1.35e32,1625],[2.66e32,1657],[9.65e32,1690],[1.9e33,1723],[3.73e33,1757],[1.35e34,1792],[2.66e34,1827],[5.24e34,1863],[1.9e35,1900],[3.73e35,1938],[1.35e36,1976],[2.66e36,2015],[9.65e36,2055],[1.9e37,2096],[3.73e37,2137],[1.35e38,2179],[2.66e38,2222],[5.24e38,2266],[1.9e39,2311],[3.73e39,2357],[1.35e40,2404],[2.66e40,2452],[9.65e40,2501],[1.9e41,2551],[3.73e41,2602],[1.35e42,2654],[2.66e42,2707],[5.24e42,2761],[1.9e43,2816],[3.73e43,2872],[1.35e44,2929],[2.66e44,2987],[9.65e44,3046],[1.9e45,3106],[3.73e45,3168],[1.35e46,3231],[2.66e46,3295],[5.24e46,3360],[1.9e47,3427],[3.73e47,3495],[1.35e48,3564],[2.66e48,3635],[9.65e48,3707],[1.9e49,3781],[3.73e49,3856],[1.35e50,3933],[2.66e50,4011],[5.24e50,4091],[1.9e51,4172],[3.73e51,4338],[1.35e52,4511],[2.66e52,4691],[9.65e52,4878],[1.9e53,5073],[3.73e53,5275],[1.35e54,5486],[2.66e54,5705],[5.24e54,5933],[1.9e55,6170],[3.73e55,6416],[1.35e56,6672],[2.66e56,6938],[9.65e56,7215],[1.9e57,7503],[3.73e57,7803],[1.35e58,8115],[2.66e58,8439],[5.24e58,8776],[1.9e59,9127],[3.73e59,9492],[1.35e60,9871],[2.66e60,10265],[9.65e60,10675],[1.9e61,11102],[3.73e61,11546],[1.35e62,12007],[2.66e62,12487],[5.24e62,12986],[1.9e63,13505],[3.73e63,14045],[1.35e64,14606],[2.66e64,15190],[9.65e64,15797],[1.9e65,16428],[3.73e65,17085],[1.35e66,17768],[2.66e66,18478],[5.24e66,19217],[1.9e67,19985],[3.83e67,20784],[1.39e68,21615],[2.73e68,22479],[9.91e68,23378],[1.9e69,24313],[3.83e69,25285],[1.39e70,26296],[2.73e70,27347],[5.38e70,28440],[1.9e71,29577],[3.83e71,30760],[1.39e72,31990],[2.73e72,33269],[9.91e72,34599],[1.9e73,35982],[3.83e73,37421],[1.39e74,38917],[2.73e74,40473],[5.38e74,42091],[1.9e75,43774],[3.83e75,44649],[1.39e76,45541],[2.73e76,46451],[9.91e76,47380],[1.9e77,48327],[3.83e77,49293],[1.39e78,50278],[2.73e78,51283],[5.38e78,52308],[1.95e79,53354],[3.93e79,54421],[1.43e80,55509],[2.81e80,56619],[1.02e81,57751],[2e81,58906],[3.95e81,60084],[1.43e82,61285],[2.81e82,62510],[5.54e82,63760],[2e83,65035],[4.03e83,66335],[1.46e84,67661],[2.87e84,69014],[1.04e85,70394],[2e85,71801],[4.03e85,73237],[1.46e86,74701],[2.87e86,76195],[5.65e86,77718],[2e87,79272],[4.13e87,80857],[1.49e88,82474],[2.94e88,84123],[1.06e89,85805],[2.1e89,87521],[4.13e89,89271],[1.49e90,91056],[2.94e90,92877],[5.79e90,94734],[2.1e91,96628],[4.1e91,100493],[1.4e92,104512],[2.9e92,108692],[1e93,113039],[2.1e93,117560],[4.1e93,122262],[1.4e94,127152],[2.9e94,132238],[5.7e94,137527],[2.1e95,143028]];
+const SB_FIGHTS = 3;
+function buttonIncome() {
+  const e = specialBattle(); if (!e) return null;
+  let lv = 0; for (let i = 0; i < SB_BOSS.length; i++) if (SB_BOSS[i][0] <= e.sp) lv = i + 1;
+  const perFight = lv ? SB_BOSS[lv - 1][1] : 0;
+  return { level: lv, perFight, perDay: SB_FIGHTS * perFight, sp: e.sp, bossHp: lv ? SB_BOSS[lv - 1][0] : 0 };
+}
+const HOUSE_DEF = { candies: 0, days: 7, rate: 0, have: 0 };
+function houseBudget(s) {
+  const h = Object.assign({}, HOUSE_DEF, s.house || {});
+  const inc = +h.rate > 0 ? null : buttonIncome();
+  const perDay = +h.rate > 0 ? +h.rate : (inc ? inc.perDay : 0);
+  return { h, inc, perDay, buttons: (+h.have || 0) + perDay * (+h.days || 0), candies: +h.candies || 0 };
+}
+
+/* ---------------- Little House: button plan ----------------
+   Where the buttons you'll have (and the big candies you have) do the most. Path A puts them into the setup that's
+   best now (What to display). Path B puts them into another setup's items instead, and switches once that setup pulls
+   ahead. Both get the same buttons and big candies, each spent the best way it can be for that setup (see optimize),
+   levels counting both what an item adds on display and what it adds owned. Outfits, booths, weeding, team and weapon levels stay as they are now,
+   so a milestone (more Lv 200 outfits, say) shows up the next time it runs.
+   Every setup of damage items whose display conditions your team and weapons can meet is checked. One is only
+   simulated if it could beat Path A with each of its items taken as far as the whole budget goes on that item alone
+   (no real path can do better), best bound first, stopping once no bound beats the best path found: so nothing that
+   could win is skipped. A target is only shown if it ends HOUSE_PLAN_MIN ahead of Path A. */
+// A target has to end at least 5% ahead. Checked against a slower two-block look-ahead on 8 accounts, the plan's
+// results land within about ±3–5% of it either way, so a smaller lead could just be the search's own error. Across 108
+// test setups (Lv 200 outfits, candies, days, booths), the best alternative was within 5% of Path A in about 1 case in 4.
+const HOUSE_PLAN_MIN = 0.05;
+const housePlanMemo = { key: null, base: null, val: null };
+const trDmg = t => t.equip.some(e => { const f = e.cfx ? (D.cfx[e.cfx] || {}).fx : e.fx; return f && DMG_STATS.has(f.st); });
+const trWeaponStar = t => { for (const e of t.equip) { const c = e.cfx && D.cfx[e.cfx]; if (c && c.cond && c.cond.fn === 'FormationWeaponRarity' && c.fx && DMG_STATS.has(c.fx.st)) return c.cond.vals[0] + 1; } return 0; };
+// the next cap block for one item with what's left: { lv, promo, cost, cand } or null
+function trStep(sv, t, buttons, candies) {
+  const promo = sv.promo || 0, cap = Math.min(100 + 20 * promo, TR_MAX);
+  let top = cap, p2 = promo, cand = 0;
+  if (sv.lv >= TR_MAX) return null;
+  if (sv.lv >= cap) { const c = D.treasurePromo[promo]; if (c == null || c > candies) return null; cand = c; p2 = promo + 1; top = Math.min(cap + 20, TR_MAX); }
+  let lo = sv.lv, hi = top;  // most levels of the block the buttons cover
+  if (!(expCost(t.expGroup, sv.lv, sv.lv + 1) <= buttons)) return null;
+  while (lo < hi) { const m = Math.ceil((lo + hi) / 2); if (expCost(t.expGroup, sv.lv, m) <= buttons) lo = m; else hi = m - 1; }
+  return { lv: lo, promo: p2, cost: expCost(t.expGroup, sv.lv, lo), cand };
+}
+function housePlan(s, base) {
+  if (!D.treasures.some(t => s.treasures[t.id] && s.treasures[t.id].lv >= 1)) return null;
+  const B = houseBudget(s);
+  if (!(B.buttons > 0)) return { B, none: true };
+  const key = JSON.stringify([Object.assign({}, s, { house: undefined }), B.buttons, B.candies]);
+  if (housePlanMemo.key === key && housePlanMemo.base === base) return housePlanMemo.val;
+  const LB = bestLayout(s, base), ctx0 = context(s), wCur = gearEq(s, 'weapon');
+  const C = { eq: Object.assign({}, LB.eq), w: LB.weapon || (wCur ? wCur.id : null) };
+  const valOf = (S, T) => evaluate(withChange(S, x => { x.treasureEq = Object.assign({}, T.eq); if (T.w) x.weaponEq = T.w; }), base).total;
+  const idsOf = T => [...new Set(Object.values(T.eq).map(Number).filter(Boolean))];
+  const at = lvs => withChange(s, x => { for (const id in lvs) x.treasures[id] = Object.assign({}, x.treasures[id], { lv: lvs[id].lv, promo: lvs[id].promo }); });
+  // an item's levels in whole cap blocks (to the next 20-level cap; at a cap, a raise from the big candies first), as
+  // far as the whole budget goes: [{ lv, promo, b, k }] with buttons and candies counted from now
+  const chainOf = id => { const t = TREASURE[id], out = [{ lv: s.treasures[id].lv, promo: s.treasures[id].promo || 0, b: 0, k: 0 }];
+    for (;;) { const x = out[out.length - 1], st2 = trStep(x, t, B.buttons - x.b, B.candies - x.k);
+      if (!st2 || st2.lv < Math.min(100 + 20 * st2.promo, TR_MAX)) break;
+      out.push({ lv: st2.lv, promo: st2.promo, b: x.b + st2.cost, k: x.k + st2.cand }); }
+    return out; };
+  /* The best levels for one setup within bb buttons and kk candies. A raise can be worth far more than the levels
+     before it (Garland's cap raise to 220 adds about 30%, the one to 200 about 18%), so picking one block at a time
+     misses a lot (up to half the damage when checked). Instead: each item's blocks are scored on their own (the setup's
+     damage with only that item raised), the best mix of blocks for those scores is found exactly (every mix, through a
+     table by candies used), and that mix is then checked with the real damage and improved by moving a block between
+     items while that helps. Leftover buttons go into part of a next block. */
+  const chains = {};
+  const optimize = (T, bb, kk, polish) => {
+    const ids = idsOf(T), tk = JSON.stringify(T), v00 = valOf(s, T), l0 = Math.log(v00);
+    const ch = ids.map(id => { const ck = tk + ':' + id; if (!chains[ck]) { const c = chainOf(id); c.forEach((o, n) => { o.f = n ? Math.log(valOf(at({ [id]: o }), T)) - l0 : 0; }); chains[ck] = c; } return chains[ck]; });
+    let states = new Map([[0, [{ b: 0, f: 0, pick: [] }]]]);
+    ch.forEach(c => {
+      const next = new Map();
+      for (const [k, list] of states) for (const e of list) for (let n = 0; n < c.length; n++) {
+        const o = c[n]; if (e.b + o.b > bb || k + o.k > kk) break;
+        const k2 = k + o.k; if (!next.has(k2)) next.set(k2, []);
+        next.get(k2).push({ b: e.b + o.b, f: e.f + o.f, pick: e.pick.concat(n) });
+      }
+      for (const [k, list] of next) { list.sort((x, y) => x.b - y.b || y.f - x.f); const keep = []; let bf = -Infinity; for (const e of list) if (e.f > bf + 1e-12) { keep.push(e); bf = e.f; } next.set(k, keep); }
+      states = next;
+    });
+    let best = null; for (const list of states.values()) for (const e of list) if (!best || e.f > best.f) best = e;
+    const lvOf = pick => { const o = {}; ids.forEach((id, i) => { o[id] = ch[i][pick[i]]; }); return o; };
+    const cost = pick => pick.reduce((a, n, i) => ({ b: a.b + ch[i][n].b, k: a.k + ch[i][n].k }), { b: 0, k: 0 });
+    let pick = best.pick, v = valOf(at(lvOf(pick)), T);
+    if (polish) for (let it = 0; it < 6; it++) {
+      let mv = null;
+      const tryPick = p => { if (p.some((n, i) => n < 0 || n >= ch[i].length)) return; const c = cost(p); if (c.b > bb || c.k > kk) return; const v2 = valOf(at(lvOf(p)), T); if (v2 > (mv ? mv.v : v) * (1 + 1e-9)) mv = { p, v: v2 }; };
+      for (let i = 0; i < ids.length; i++) { tryPick(pick.map((n, j) => j === i ? n + 1 : n)); for (let j = 0; j < ids.length; j++) if (j !== i) tryPick(pick.map((n, x) => x === i ? n - 1 : x === j ? n + 1 : n)); }
+      if (!mv) break; pick = mv.p; v = mv.v;
+    }
+    let lvs = lvOf(pick), S = at(lvs), used = cost(pick);
+    if (polish) for (let it = 0; it < 10; it++) {  // what's left: part of a next block
+      let mv = null;
+      for (const id of ids) { const stp = trStep(S.treasures[id], TREASURE[id], bb - used.b, kk - used.k); if (!stp) continue;
+        const S2 = withChange(S, x => { x.treasures[id] = Object.assign({}, x.treasures[id], { lv: stp.lv, promo: stp.promo }); });
+        const v2 = valOf(S2, T), e = Math.log(v2 / v) / (stp.cost / bb + (kk > 0 ? stp.cand / kk : 0));
+        if (v2 > v && (!mv || e > mv.e)) mv = { S2, v2, e, stp }; }
+      if (!mv) break; S = mv.S2; v = mv.v2; used = { b: used.b + mv.stp.cost, k: used.k + mv.stp.cand };
+    }
+    return { end: S, b: used.b, k: used.k, v };
+  };
+  const A = optimize(C, B.buttons, B.candies, true), v0 = LB.total, vA = A.v;
+  // every setup of damage items (You Look Like stays as it is)
+  const sh = [2, 3, 4, 5].map(sr => ({ sr, ids: D.treasures.filter(t => t.series === sr && s.treasures[t.id] && s.treasures[t.id].lv >= 1 && trDmg(t)).map(t => t.id) })).filter(x => x.ids.length);
+  const sets = [], pick = {};
+  const rec = i => { if (i === sh.length) { sets.push(Object.assign({}, C.eq[1] ? { 1: C.eq[1] } : {}, pick)); return; } for (const id of sh[i].ids) { pick[sh[i].sr] = id; rec(i + 1); } };
+  rec(0);
+  const reachMemo = {};
+  const reach = id => reachMemo[id] || (reachMemo[id] = (() => { let x = Object.assign({}, s.treasures[id]), b = B.buttons, k = B.candies;
+    for (;;) { const st2 = trStep(x, TREASURE[id], b, k); if (!st2) break; b -= st2.cost; k -= st2.cand; x = { lv: st2.lv, promo: st2.promo }; } return x; })());
+  const cands = [];
+  for (const eq of sets) {
+    const stars = new Set([2, 3, 4, 5].map(sr => eq[sr] && trWeaponStar(TREASURE[eq[sr]])).filter(Boolean));
+    if (stars.size > 1) continue;
+    const star = [...stars][0];
+    const w = star ? (LB.weaponFor[star] || null) : (wCur ? (LB.bestW || wCur.id) : null);
+    if (star && wCur && !w) continue;
+    const ctxT = Object.assign({}, ctx0, { weapon: w ? GEAR.weapon[w].star : ctx0.weapon });
+    if (![2, 3, 4, 5].every(sr => { const t = eq[sr] && TREASURE[eq[sr]]; return !t || t.equip.every(e => { const c = e.cfx && D.cfx[e.cfx]; return !c || !c.fx || !DMG_STATS.has(c.fx.st) || condMet(c.cond, ctxT); }); })) continue;
+    const T = { eq, w };
+    if ([1, 2, 3, 4, 5].every(sr => (eq[sr] || 0) == (C.eq[sr] || 0)) && (w || 0) == (C.w || 0)) continue;
+    const ub = valOf(withChange(s, x => { for (const id of idsOf(T)) x.treasures[id] = Object.assign({}, x.treasures[id], reach(id)); }), T);
+    if (ub > vA) cands.push({ T, ub });
+  }
+  cands.sort((a, b) => b.ub - a.ub);
+  // best bound first; once no bound beats the best found, nothing further can win. The two best get the polish.
+  const tried = [];
+  for (const c of cands) {
+    const top = tried.length ? Math.max(...tried.map(x => x.v)) : -Infinity;
+    if (c.ub <= Math.max(top, vA)) break;
+    const P = optimize(c.T, B.buttons, B.candies, false); tried.push({ T: c.T, P, v: P.v });
+  }
+  tried.sort((x, y) => y.v - x.v);
+  for (const x of tried.slice(0, 2)) { x.P = optimize(x.T, B.buttons, B.candies, true); x.v = x.P.v; }
+  tried.sort((x, y) => y.v - x.v);
+  const win = tried[0] || null;
+  const label = T => [2, 3, 4, 5].map(sr => T.eq[sr] && TREASURE[T.eq[sr]].name).filter(Boolean).join(' · ')
+    + (T.w && (!wCur || T.w !== wCur.id) ? ` with ${GEAR.weapon[T.w].name} (${GEAR.weapon[T.w].star}★)` : '');
+  let target = null;
+  if (win && win.v > vA * (1 + HOUSE_PLAN_MIN)) {
+    // where it pulls ahead: the best of each with an eighth of the buttons, a quarter, …
+    let cross = B.buttons;
+    for (let i = 1; i <= 8; i++) { const bb = B.buttons * i / 8; if (optimize(win.T, bb, B.candies, false).v >= optimize(C, bb, B.candies, false).v) { cross = bb; break; } }
+    target = Object.assign(win, { label: label(win.T), ids: idsOf(win.T), cross, gAvg: Math.log(win.v / v0) / Math.max(win.P.b, 1), gAvgK: win.P.k > 0 ? Math.log(win.v / v0) / win.P.k : 0 });
+  }
+  const val = { B, C, A, v0, vA, target, best: win, label, checked: sets.length, bounded: cands.length, simulated: tried.length };
+  housePlanMemo.key = key; housePlanMemo.base = base; housePlanMemo.val = val;
+  return val;
+}
+function housePlanCard() {
+  const HP = housePlan(st, base); if (!HP) return '';
+  const B = HP.B, h = B.h, inc = B.inc;
+  const incText = +h.rate > 0 ? 'your number'
+    : inc && inc.level ? `Special Battle level ${inc.level} (boss ${fmtNum(inc.bossHp)} HP, within your estimate of ${fmtNum(inc.sp)}): ${fmtNum(inc.perFight)} buttons a win × ${SB_FIGHTS} a day`
+    : 'needs your team and ATK on the Stats tab for the Special Battle estimate; or type your own';
+  const steps = (P, ids) => ids.map(id => { const a = st.treasures[id], e = P.end.treasures[id], t = TREASURE[id]; if (!e || (e.lv === a.lv && (e.promo || 0) === (a.promo || 0))) return '';
+    let cand = 0; for (let p = a.promo || 0; p < (e.promo || 0); p++) cand += D.treasurePromo[p];
+    const r = (e.promo || 0) - (a.promo || 0);
+    return `<li class="row" style="gap:8px;flex-wrap:nowrap;align-items:flex-start"><span style="flex:1;min-width:0"><b>${esc(t.name)}</b><br><span class="small muted">Lv ${a.lv} → ${e.lv}${r ? ` · ${r} cap raise${r > 1 ? 's' : ''} (${cand} big candies)` : ''}${e.lv > TR_OLD_MAX ? ' · past Lv 300: estimated' : ''}</span></span>
+      <span class="num small" style="text-align:right;white-space:nowrap">${fmtNum(expCost(t.expGroup, a.lv, e.lv))}<br><span class="muted">buttons</span></span></li>`; }).join('');
+  const days = b => B.perDay > 0 ? Math.max(0, (b - (+h.have || 0)) / B.perDay) : null;
+  const dTxt = b => { const d = days(b); return d == null ? '' : d <= 0 ? ' (with the buttons you have)' : ` (≈ ${d < 1 ? 'under a day' : d.toFixed(d < 10 ? 1 : 0) + ' days'})`; };
+  let body;
+  if (HP.none) body = `<div class="empty">Enter days of buttons (and your buttons a day if the Special Battle estimate isn't available).</div>`;
+  else if (HP.target) {
+    const T = HP.target;
+    body = `<div class="result"><div>Build toward <b>${esc(T.label)}</b></div>
+        <div class="small">It pulls ahead of your current setup after about <b>${fmtNum(T.cross)}</b> buttons${dTxt(T.cross)}. With all ${fmtNum(B.buttons)} buttons it ends <b style="color:var(--mint)">${fmtPct(T.v / HP.vA - 1)}</b> ahead of putting them into what you display now (${fmtPct(T.v / HP.v0 - 1)} over today).</div></div>
+      <ol class="rank" style="gap:6px">${steps(T.P, T.ids)}</ol>
+      <p class="muted small" style="margin:0">Keep displaying the setup above until this one pulls ahead; that card switches when it does. Its levels are marked in the list below and ranked at the plan's average damage per button (per big candy for cap raises), since most of them add little on their own until then.</p>`;
+  } else {
+    const alt = HP.best && HP.best.v > HP.vA * 0.9 ? HP.best : null, close = alt && alt.v > HP.vA;
+    body = `<div class="result"><div>Your current setup stays best for these buttons</div>
+        <div class="small">Putting all ${fmtNum(B.buttons)} into it: <b style="color:var(--mint)">${fmtPct(HP.vA / HP.v0 - 1)}</b>${alt ? `. Closest other setup: ${esc(HP.label(alt.T))}, ${fmtPct(alt.v / HP.vA - 1)} vs this${close ? ', which is within the plan\'s margin of error (5%), so not worth switching for yet' : ''}` : ''}.</div></div>
+      <ol class="rank" style="gap:6px">${steps(HP.A, Object.values(HP.C.eq).map(Number).filter(Boolean))}</ol>`;
+  }
+  return `<section class="card stack" id="houseplan">
+      <div class="row" style="justify-content:space-between"><h2>Button plan</h2><span class="muted small">${HP.none ? '' : `${HP.checked} setups checked`}</span></div>
+      <p class="muted small" style="margin:0">Whether another setup is worth building toward. Spends the same buttons two ways, on what you display now or on another setup's items (switching once it pulls ahead), with your outfits, booths, weeding and weapons as they are now.</p>
+      <div class="ctl" style="justify-content:flex-start">
+        ${numInput('hp-candies', h.candies, 0, 10000, 'Big candies')}
+        ${numInput('hp-days', h.days, 0, 365, 'Days of buttons')}
+        <label for="hp-rate">Buttons/day<input type="text" id="hp-rate" inputmode="text" autocomplete="off" spellcheck="false" style="width:6.5em" placeholder="${esc(inc ? fmtNum(inc.perDay) : '')}" value="${+h.rate > 0 ? esc(fmtNum(+h.rate)) : ''}"></label>
+        <label for="hp-have">On hand<input type="text" id="hp-have" inputmode="text" autocomplete="off" spellcheck="false" style="width:6.5em" value="${+h.have > 0 ? esc(fmtNum(+h.have)) : ''}"></label></div>
+      <p class="muted small" style="margin:0">Buttons/day: ${incText}. ${fmtNum(B.buttons)} buttons in all. Big candies: little-house big candies you have now (cap raises).</p>
+      ${body}
+    </section>`;
+}
+function bindHousePlan() {
+  const box = $('#houseplan'); if (!box) return;
+  box.querySelectorAll('input').forEach(el => el.addEventListener('change', e => {
+    st.house = Object.assign({}, HOUSE_DEF, st.house || {});
+    const id = e.target.id, v = parseNum(e.target.value);
+    if (id === 'hp-candies') st.house.candies = clampInt(e.target.value, 0, 10000);
+    else if (id === 'hp-days') st.house.days = Math.max(0, Math.min(365, +e.target.value || 0));
+    else if (id === 'hp-rate') st.house.rate = v > 0 ? v : 0;
+    else if (id === 'hp-have') st.house.have = v > 0 ? v : 0;
+    scheduleSave(); sectionHouse(); renderRanking();
+  }));
+}
+function strongestBoss() {
+  const s2 = st.mode === 'boss' ? st : withChange(st, x => { x.mode = 'boss'; });
+  if (teamOf(s2).length < 6 || !(+st.stats.atk > 0)) return '';
+  const { hp, sp } = specialBattle();
   let next = ''; try { next = localStorage.getItem(BOSS_HP_KEY) || ''; } catch (e) {}
   const need = v => { const x = parseNum(v); if (!(x > 0)) return '';
     const r = x / hp - 1;
@@ -4061,10 +4295,10 @@ function sectionHouse() {
           <div class="row"><button class="btn primary" id="use-house">${wNew ? "I've made these changes" : "I've displayed these"}</button></div></div>`}
       ${wNew ? '<p class="muted small" style="margin:0">The weapon you equip adds its equip ATK to the owned ATK of every weapon you have, so a lower-star weapon only loses that difference, and the display bonus it switches on can be worth more.</p>' : ''}
       ${overNote}
-    </section>` + cond;
+    </section>` + housePlanCard() + cond;
   const btn = $('#use-house');
   if (btn) btn.onclick = () => { const m = applyAndPredict(x => { Object.assign(x.treasureEq, r.eq); if (r.weapon) x.weaponEq = r.weapon; }); changed('quiet'); sectionHouse(); renderEditor(); renderRanking(); toast((r.weapon ? 'Display and weapon updated' : 'Display updated') + statNote(m)); };
-  bindCond();
+  bindHousePlan(); bindCond();
 }
 function bindCond() {
   const after = () => { changed('quiet'); renderRanking(); };
