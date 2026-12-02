@@ -3123,7 +3123,8 @@ const SB_BOSS = [[1.25e13,100],[8770,110],[1.33e04,121],[1.22e15,133],[4e15,146]
 const SB_FIGHTS = 3;
 function buttonIncome() {
   const e = specialBattle(); if (!e) return null;
-  let lv = 0; for (let i = 0; i < SB_BOSS.length; i++) if (SB_BOSS[i][0] <= e.sp) lv = i + 1;
+  // levels unlock in order, so stop at the first boss you can't beat (levels 2 and 3 would otherwise count on their own)
+  let lv = 0; while (lv < SB_BOSS.length && SB_BOSS[lv][0] <= e.sp) lv++;
   const perFight = lv ? SB_BOSS[lv - 1][1] : 0;
   return { level: lv, perFight, perDay: SB_FIGHTS * perFight, sp: e.sp, bossHp: lv ? SB_BOSS[lv - 1][0] : 0 };
 }
@@ -3275,6 +3276,7 @@ function housePlanCard() {
   const HP = housePlan(st, base); if (!HP) return '';
   const B = HP.B, h = B.h, inc = B.inc;
   const incText = +h.rate > 0 ? 'your number'
+    : inc && !inc.level ? `your Special Battle estimate (${fmtNum(inc.sp)}) is below level 1's boss (${fmtNum(SB_BOSS[0][0])} HP), so no buttons are counted; type your own`
     : inc && inc.level ? `Special Battle level ${inc.level} (boss ${fmtNum(inc.bossHp)} HP, within your estimate of ${fmtNum(inc.sp)}): ${fmtNum(inc.perFight)} buttons a win × ${SB_FIGHTS} a day`
     : 'needs your team and ATK on the Stats tab for the Special Battle estimate; or type your own';
   const steps = (P, ids) => ids.map(id => { const a = st.treasures[id], e = P.end.treasures[id], t = TREASURE[id]; if (!e || (e.lv === a.lv && (e.promo || 0) === (a.promo || 0))) return '';
@@ -3589,7 +3591,8 @@ function sectionShop() {
   clearTimeout(sectionShop.t);
   const sets = shopSets(st);
   const deep = st.mode !== 'power';
-  const key = JSON.stringify([st, sets]);
+  // the Button plan and food candy plan inputs don't change outfit scores, so they don't reset this
+  const key = JSON.stringify([Object.assign({}, st, { house: undefined, candy: undefined }), sets]);
   let entry = tpCache.get(key);
   if (!entry) f.innerHTML = '<div class="empty">Scoring the shop…</div>';
   sectionShop.t = setTimeout(() => {
