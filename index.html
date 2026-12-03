@@ -2270,6 +2270,12 @@ function bestAssists(st, base) {
     setEq(pick);
     let order = cand.set.slice(), ot = -1;
     for (const perm of permutations(cand.set)) { scratch.assistTeam = perm; const t = score(); n++; if (t > ot * (1 + 1e-9)) { ot = t; order = perm.slice(); } }
+    // keep your order (a newcomer takes the slot of the assist it replaces) unless another one beats it by ORDER_TIE
+    // (2%, the fight model's error on orders, as for the team). Closer than that is a tie, and a reorder that changes
+    // nothing isn't worth making (two hitters whose hits barely register, say)
+    { const add = cand.set.filter(id => !now.includes(id));
+      const like = now.map(id => cand.set.includes(id) ? id : add.shift()).filter(Boolean).concat(add);
+      if (like.length === cand.set.length && like.every(id => cand.set.includes(id))) { scratch.assistTeam = like; const tn = score(); n++; if (ot <= tn * ORDER_TIE) { ot = tn; order = like.slice(); } } }
     // "what you have" = same assists AND same keychains; only that gets the 2% benefit of the doubt
     const mine = cand.set.slice().sort().join() === now.slice().sort().join() && Object.keys(pick).every(ch => (pick[ch] || 0) === (curEq[ch] || 0));
     if (!best || ot * (mine ? KEEP : 1) > best.total * (best.mine ? KEEP : 1)) best = { assists: order, keychains: pick, total: ot, mine };
@@ -4154,7 +4160,9 @@ function sectionAssists() {
     const gain = cur > 0 ? r.total / cur - 1 : 0;
     const now = assistTeamOf(st);
     const kcCh = Object.entries(r.kcChange || {});
-    const same = now.length === r.assists.length && now.every((id, i) => id === r.assists[i]) && !kcCh.length;
+    // the green box is for assist changes only: a keychain change on its own is the Keychains tab's call (it shows
+    // the same change there), and when it comes with an assist change the gain is marked as including it
+    const same = now.length === r.assists.length && now.every((id, i) => id === r.assists[i]);
     const trial = evaluate(withChange(st, x => { x.assistTeam = r.assists; for (const id in x.keychains) x.keychains[id].eq = r.keychains[KEYCHAIN[id].char] == id; }), base);
     const slotOf = id => trial.aslots.find(s => s.id === id) || {};
     // which equipped keychain this assist switches on
@@ -4169,10 +4177,10 @@ function sectionAssists() {
               <div class="act">${esc(assistRole(a))}${L.length ? ` · turns on ${esc(L.join(', '))}` : ''}</div>
               ${sl.hits ? `<div class="act">hits at ${sl.hits.map(t => Math.floor(t) + 's').join(', ')}</div>` : ''}</div>
             <div class="gain" style="color:var(--ink)"></div></li>`; }).join('')}</ol>
-        ${kcCh.length ? `<div class="small"><b>With these keychains:</b> ${kcCh.map(([ch, id]) => `${esc(charName(ch))}: ${esc(assistName(KEYCHAIN[id].assist))} ${st.keychains[id].star}★`).join(' · ')}</div>` : ''}
+        ${kcCh.length ? `<div class="small"><b>With these keychains:</b> ${kcCh.map(([ch, id]) => `${esc(charName(ch))}: ${esc(assistName(KEYCHAIN[id].assist))} ${st.keychains[id].star}★`).join(' · ')}${same ? ' <span class="muted">(the Keychains tab has these too)</span>' : ''}</div>` : ''}
         <p class="muted small" style="margin:0">Boss fights last 35 s and assist skills go off one at a time, in equip order at the start. A keychain's star bonuses only count while its assist is equipped, so an assist can earn its slot through a keychain.</p>
         ${same ? '<div class="result">You already have the best 6 equipped, in the best order.</div>'
-          : `<div class="result"><div><b>${fmtPct(gain)}</b> fight damage vs what you have equipped now${now.length ? '' : ' (nothing set yet)'}${bannerNote(trial)}</div>
+          : `<div class="result"><div><b>${fmtPct(gain)}</b> fight damage vs what you have equipped now${kcCh.length ? ` <b>with keychain${kcCh.length > 1 ? 's' : ''}</b>` : ''}${now.length ? '' : ' (nothing set yet)'}${bannerNote(trial)}</div>
             ${now.length ? `<div class="small muted">Now: ${now.map(id => esc(ASSIST[id].name)).join(' → ')}</div>` : ''}
             <div class="row"><button class="btn primary" id="use-ast">I've equipped these</button></div></div>`}
       </section>`;
