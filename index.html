@@ -1546,7 +1546,8 @@ function foodCapSteps(st, base, bt, maxCandies) {
     const s = st.foods[f.id];
     if (!s || !(s.lv >= 1)) continue;
     const cap = s.cap || 100, costs = D.foodCapCost[f.capGroup] || [];
-    if (s.lv < cap) continue;  // only foods already at their current max level
+    // foods below their cap count too: the coins to reach it go with the first raise, so they only make the plan
+    // when your booths can pay for that within the days you allow
     const pre = s.lv < cap ? (expCost(f.expGroup, s.lv, cap) || 0) : 0;
     let prevT = s.lv >= cap ? bt : evaluate(withChange(st, x => { x.foods[f.id].lv = cap; }), base).total;
     const steps = []; let used = 0;
@@ -1589,28 +1590,110 @@ function candyPlan(st, base, candies, coinBudget) {
   const K = coinBudget > 0 && isFinite(coinBudget) ? Math.max(100, Math.min(1000, Math.floor(3e7 / ((B + 1) * nSteps)))) : 0;
   const unit = K ? coinBudget / K : 1;
   const W = K + 1, N = (B + 1) * W;
-  let dp = new Float64Array(N); const choice = [];
-  for (const g of groups) {
-    const nd = Float64Array.from(dp), ch = new Int8Array(N);
-    let cand = 0, coins = 0, lg = 0;
-    g.steps.forEach((s, i) => {
-      cand += s.candies; coins += s.coins; lg += s.lg;
-      const cu = K ? Math.ceil(coins / unit - 1e-9) : 0;
-      if (lg <= 0 || cu > K) return;
-      for (let b = cand; b <= B; b++) for (let c = cu; c <= K; c++) {
-        const v = dp[(b - cand) * W + c - cu] + lg, at = b * W + c;
-        if (v > nd[at] + 1e-12) { nd[at] = v; ch[at] = i + 1; }
-      }
+  const knap = lgs => {
+    let dp = new Float64Array(N); const choice = [];
+    groups.forEach((g, gi) => {
+      const nd = Float64Array.from(dp), ch = new Int8Array(N);
+      let cand = 0, coins = 0, lg = 0;
+      g.steps.forEach((s, i) => {
+        cand += s.candies; coins += s.coins; lg += lgs[gi][i];
+        const cu = K ? Math.ceil(coins / unit - 1e-9) : 0;
+        if (lg <= 0 || cu > K) return;
+        for (let b = cand; b <= B; b++) for (let c = cu; c <= K; c++) {
+          const v = dp[(b - cand) * W + c - cu] + lg, at = b * W + c;
+          if (v > nd[at] + 1e-12) { nd[at] = v; ch[at] = i + 1; }
+        }
+      });
+      choice.push(ch); dp = nd;
     });
-    choice.push(ch); dp = nd;
+    const ks = groups.map(() => 0); let b = B, c = K;
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const k = choice[i][b * W + c]; if (!k) continue;
+      const ss = groups[i].steps.slice(0, k); ks[i] = k;
+      b -= ss.reduce((a, s) => a + s.candies, 0); c -= K ? Math.ceil(ss.reduce((a, s) => a + s.coins, 0) / unit - 1e-9) : 0;
+    }
+    return ks;
+  };
+  const lg0 = groups.map(g => g.steps.map(s => s.lg));
+  const ks = knap(lg0);
+  /* The knapsack scores each food's raises on their own, but foods share bonuses: Pizza Bun and Ice Cream both add to
+     one crit damage total, so the second one to Lv 300 adds far less than it does alone (Dec 2026: with a month of
+     coins the knapsack's pick came out about 6.5× weaker than the best mix). So its pick is checked with the real
+     damage and improved while that helps: a raise added, one taken off, or the last raises of one food (or of several,
+     the least valuable per candy first) traded for another food's next few, or one dish swapped for another that gives the same bonuses (the foods in the plan, plus the best few others by their first raise). Damage is compared with
+     every food below its cap already at it, so the levels coins can buy anyway aren't credited to the candies.
+     Before that, each food is scored again with the others at the plan's levels and the knapsack rerun (up to 3
+     times) while that finds better: a plan stuck on two crit dishes then sees what the Steak's raises are worth. */
+  const atCapAll = withChange(st, x => { for (const g of groups) if (g.lv < g.cap) x.foods[g.f.id].lv = g.cap; });
+  const sumUp = (i, k) => groups[i].steps.slice(0, k).reduce((a, s) => ({ c: a.c + s.candies, m: a.m + s.coins }), { c: 0, m: 0 });
+  const fits = kv => { let cc = 0, mm = 0; kv.forEach((k, i) => { if (k) { const u = sumUp(i, k); cc += u.c; mm += u.m; } }); return cc <= B && (!K || mm <= coinBudget * (1 + 1e-9)); };
+  const valK = kv => evaluate(withChange(atCapAll, x => { kv.forEach((k, i) => { if (k) { const to = groups[i].steps[k - 1].to; x.foods[groups[i].f.id].lv = to; x.foods[groups[i].f.id].cap = to; } }); }), base).total;
+  let cur = ks.slice(), cv = valK(cur);
+  const top = groups.map((g, i) => i).filter(i => groups[i].steps.length).sort((x, y) => groups[y].steps[0].lg - groups[x].steps[0].lg).slice(0, 12);
+  // re-score: each food's raises measured with the other foods at the plan's levels, then the knapsack again, while
+  // that finds a better plan (the foods in the plan and the 12 best by first raise; the rest keep their own scores)
+  let lgNow = lg0;
+  for (let round = 0; round < 3; round++) {
+    const planSt = withChange(atCapAll, x => { cur.forEach((k, i) => { if (k) { const to = groups[i].steps[k - 1].to; x.foods[groups[i].f.id].lv = to; x.foods[groups[i].f.id].cap = to; } }); });
+    const lgs = lg0.map(a => a.slice());
+    for (const i of new Set([...cur.map((k, i) => k ? i : -1).filter(i => i >= 0), ...top])) {
+      const g = groups[i], S0 = withChange(planSt, x => { x.foods[g.f.id].lv = g.cap; x.foods[g.f.id].cap = g.cap; });
+      let prev = evaluate(S0, base).total;
+      g.steps.forEach((stp, k) => { const T = evaluate(withChange(S0, x => { x.foods[g.f.id].lv = stp.to; x.foods[g.f.id].cap = stp.to; }), base).total; lgs[i][k] = prev > 0 ? Math.log(T / prev) : 0; prev = T; });
+    }
+    lgNow = lgs;
+    const k2 = knap(lgs), v2 = valK(k2);
+    if (v2 > cv * (1 + 1e-9)) { cur = k2; cv = v2; } else break;
   }
-  const picks = []; let b = B, c = K;
-  for (let i = groups.length - 1; i >= 0; i--) {
-    const k = choice[i][b * W + c]; if (!k) continue;
-    const g = groups[i], ss = g.steps.slice(0, k);
-    const p = { g, k, to: ss[k - 1].to, candies: ss.reduce((a, s) => a + s.candies, 0), coins: ss.reduce((a, s) => a + s.coins, 0), lg: ss.reduce((a, s) => a + s.lg, 0) };
-    picks.push(p); b -= p.candies; c -= K ? Math.ceil(p.coins / unit - 1e-9) : 0;
+  const others = top.filter(i => !cur[i]).slice(0, 8);
+  for (let it = 0; it < 30; it++) {
+    let best = null;
+    const tryK = kv => { if (!fits(kv)) return; const v = valK(kv); if (v > (best ? best.v : cv) * (1 + 1e-9)) best = { kv, v }; };
+    const live = [...new Set([...cur.map((k, i) => k ? i : -1).filter(i => i >= 0), ...others])];
+    for (const i of live) {
+      if (cur[i] < groups[i].steps.length) tryK(cur.map((k, x) => x === i ? k + 1 : k));
+      if (cur[i] > 0) tryK(cur.map((k, x) => x === i ? k - 1 : k));
+      if (cur[i] > 0) for (const j of live) if (j !== i) for (let m = 1; cur[j] + m <= groups[j].steps.length && m <= 6; m++) {
+        // take i's raises off, last first, until j's next m raises fit (one at a time isn't always enough: the
+        // Steak's first raise past 200 loses to what Ice Cream gives up, its next three win by far)
+        const kv = cur.slice(); kv[j] += m;
+        while (kv[i] > 0 && !fits(kv)) kv[i]--;
+        if (!fits(kv)) break;
+        if (kv[i] < cur[i]) tryK(kv);
+      }
+    }
+    // one dish swapped for another that gives the same bonuses (Ice Cream for Pizza Bun, say): all of its raises off,
+    // the other's first m on, any room still missing taken from the rest as below
+    const role = g => g.f.fx.map(f => f.st).sort().join();
+    for (const i of live) if (cur[i] > 0) for (let j = 0; j < groups.length; j++) if (j !== i && role(groups[j]) === role(groups[i]))
+      for (let m = 1; m <= groups[j].steps.length; m++) {
+        const kv = cur.slice(); kv[i] = 0; kv[j] = m;
+        while (!fits(kv)) {
+          let d = -1, dv = Infinity;
+          kv.forEach((k, x) => { if (x !== j && k > 0) { const e = lgNow[x][k - 1] / Math.max(groups[x].steps[k - 1].candies, 1); if (e < dv) { dv = e; d = x; } } });
+          if (d < 0) break; kv[d]--;
+        }
+        if (fits(kv)) tryK(kv);
+      }
+    // the same with the room made from several foods: their last raises come off, the least valuable per candy first
+    for (const j of live) for (let m = 1; cur[j] + m <= groups[j].steps.length; m++) {
+      const kv = cur.slice(); kv[j] += m;
+      while (!fits(kv)) {
+        let d = -1, dv = Infinity;
+        kv.forEach((k, i) => { if (i !== j && k > 0) { const e = lgNow[i][k - 1] / Math.max(groups[i].steps[k - 1].candies, 1); if (e < dv) { dv = e; d = i; } } });
+        if (d < 0) break; kv[d]--;
+      }
+      if (!fits(kv)) break;
+      tryK(kv);
+    }
+    if (!best) break;
+    cur = best.kv; cv = best.v;
   }
+  const picks = [];
+  cur.forEach((k, i) => { if (!k) return; const g = groups[i], ss = g.steps.slice(0, k);
+    picks.push({ g, k, to: ss[k - 1].to, candies: ss.reduce((a, s) => a + s.candies, 0), coins: ss.reduce((a, s) => a + s.coins, 0), lg: ss.reduce((a, s) => a + s.lg, 0) }); });
+  // each food's share as measured in the final plan: the plan's damage without that food's raises
+  for (const p of picks) { const i = groups.indexOf(p.g); p.lg = Math.log(cv / valK(cur.map((k, x) => x === i ? 0 : k))); }
   // damage gain from the candies themselves: measured against your account with those foods already at their caps
   const atCaps = withChange(st, x => { for (const p of picks) x.foods[p.g.f.id].lv = Math.max(x.foods[p.g.f.id].lv, p.g.cap); });
   const after = withChange(atCaps, x => { for (const p of picks) { x.foods[p.g.f.id].lv = p.to; x.foods[p.g.f.id].cap = p.to; } });
@@ -4526,7 +4609,7 @@ function renderCandyPlan() {
   }).join('');
   box.innerHTML = `<div class="row" style="justify-content:space-between"><h2>Food big candy plan</h2>
       ${r.picks.length ? `<span class="num" style="font-weight:600;color:var(--mint)">${fmtPct(r.gain)}</span>` : ''}</div>
-    <p class="muted small" style="margin:0">The cap raises that add the most damage for the candies you have, among foods already at their max level, counting only ones whose cooking coins (to fill the 20 new levels) your booths earn within the time you allow.</p>
+    <p class="muted small" style="margin:0">The cap raises that add the most damage for the candies you have, counting only ones whose cooking coins (to fill the 20 new levels, and for a food below its max level to reach it first) your booths earn within the time you allow.</p>
     <div class="ctl" style="justify-content:flex-start">
       ${numInput('cp-have', c.have, 0, 1000, 'Big candies')}
       ${numInput('cp-days', c.days, 0, 365, 'Days of coins')}
@@ -4537,7 +4620,7 @@ function renderCandyPlan() {
     ${r.picks.length ? `<ol class="rank" style="gap:6px">${rows}</ol>
       <div class="small">Uses <b>${r.candies}</b> of ${c.have} candies and <b>${fmtNum(r.coins)}</b> coins (≈ ${fmtDur(r.coins / income)} of booth income) for <b style="color:var(--mint)">${fmtPct(r.gain)}</b> total damage${+st.stats.banner > 0 ? ` (≈ +${esc(fmtNum(st.stats.banner * r.gain))} Total Power)` : ''}.</div>
       ${single && (single.g !== r.picks[0].g || r.picks.length > 1) ? `<div class="small muted">Best you could do on a single food: ${esc(single.g.f.name)}, ${single.cand} candies, cap ${single.g.cap} → ${single.g.steps[single.k - 1].to}, ${fmtPct(Math.expm1(single.lg))}, ${fmtNum(single.coins)} coins (≈ ${fmtDur(single.coins / income)}).</div>` : ''}`
-    : `<div class="empty">${c.have > 0 ? 'No cap raise fits these candies and coins yet. Only foods at their max level count, so level foods up to their cap first, or allow more days.' : 'Enter how many food big candies you have.'}</div>`}`;
+    : `<div class="empty">${c.have > 0 ? 'No cap raise fits these candies and coins yet. Allow more days, or level foods up to their max level first.' : 'Enter how many food big candies you have.'}</div>`}`;
   box.querySelectorAll('input').forEach(el => el.addEventListener('change', e => {
     const id = e.target.id;
     if (id === 'cp-have') st.candy.have = clampInt(e.target.value, 0, 1000);
