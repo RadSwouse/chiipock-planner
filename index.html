@@ -2415,16 +2415,18 @@ function bestKeychains(st, base) {
   const pick = {};
   for (let ch = 1; ch <= 7; ch++) { const on = mine(ch).find(k => st.keychains[k.id].eq); if (on) pick[ch] = on.id; }
   const setEq = () => { for (const id in scratch.keychains) scratch.keychains[id].eq = pick[KEYCHAIN[id].char] == id; };
+  const worn = Object.assign({}, pick);   // what's equipped now: the only keychain that gets the 2% head start
   for (let pass = 0; pass < 2; pass++) {
     for (let ch = 1; ch <= 7; ch++) {
       const opts = mine(ch); if (!opts.length) continue;
-      // keep what's equipped unless something is really better (ties, e.g. a character outside the team, stay put)
+      // keep what's equipped unless something is really better (ties, e.g. a character outside the team, stay put).
+      // The head start belongs to the worn keychain, not to a pick made earlier in this search: once other characters
+      // change, an earlier pick can fall behind the worn one again.
       let best = pick[ch], bestT = -1;
-      if (best) { setEq(); bestT = evaluate(scratch, base).total * KEEP; }  // keep the equipped one unless another wins by 2%
-      for (const k of opts) {
-        if (k.id === pick[ch] && bestT >= 0) continue;
+      const order = worn[ch] ? [mine(ch).find(k => k.id === worn[ch])].concat(opts.filter(k => k.id !== worn[ch])) : opts;
+      for (const k of order) {
         const keep = pick[ch]; pick[ch] = k.id; setEq();
-        const t = evaluate(scratch, base).total;
+        const t = evaluate(scratch, base).total * (k.id === worn[ch] ? KEEP : 1);
         pick[ch] = keep;
         if (t > bestT * (1 + 1e-9)) { bestT = t; best = k.id; }
       }
@@ -4303,7 +4305,7 @@ function kcChallengerRows(list) {
   const gB = x => Math.abs(x.gain100B - x.gain100) > 0.005 ? ` <span class="muted">(Total Power: ${fmtPct(x.gain100B)})</span>` : '';
   return `<div class="kc-ch"><div class="muted small">Could overtake it</div>${pick.map(x => `<div class="kc-row">
       <div><b>${esc(assistName(KEYCHAIN[x.id].assist))} ${st.keychains[x.id].star}★</b> <span class="muted">Lv ${x.lv}</span>${x.swapIn ? ` <span class="pill swap" title="${esc(ASSIST[x.swapIn].name)} in place of ${esc(ASSIST[x.swapOut].name)}">Needs assist swap</span>` : ''}</div>
-      <div class="small">Passes at Lv ${x.at}${lvB(x)} · <b>${fmtPct(x.gain100)}</b> at Lv 100${gB(x)}${x.beads != null ? ` · ${fmtNum(x.beads)} beads` : ''}</div></div>`).join('')}</div>`;
+      <div class="small">${x.at <= x.lv ? `Already ahead at Lv ${x.lv}, by less than the 2% it takes to suggest a swap` : `Passes at Lv ${x.at}`}${lvB(x)} · <b>${fmtPct(x.gain100)}</b> at Lv 100${gB(x)}${x.beads != null ? ` · ${fmtNum(x.beads)} beads` : ''}</div></div>`).join('')}</div>`;
 }
 function sectionKeychains() {
   const f = $('#feature'); if (!f) return;
