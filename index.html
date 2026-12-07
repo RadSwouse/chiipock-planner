@@ -2642,6 +2642,14 @@ function tpKeychains(st, base, own, team) {
    promotion apply to the whole account wherever it sits, plus what it adds if it earns a place on the team. Its booth
    cooking adds coins; those are valued as the food levels they'd buy. Keychain changes from a character swap are
    shown on their own and left out of the score. */
+/* Outfits that were given away free (from the game data's event passes, login bonuses and missions, checked against
+   the player's list of free outfits). A shop re-run of the set gives that same outfit free again (New Year, Dinosaur,
+   Edo and Winter Holiday re-runs all did), so it's a poor use of outfit tickets. */
+const FREE_OUTFITS = { 37002: 'event pass', 31003: 'event pass', 32004: 'event pass', 35005: 'event pass', 36006: 'event pass',
+  34007: 'event pass', 31008: 'event pass', 33009: 'event pass', 35010: 'event pass', 32011: 'event pass', 37012: 'event pass',
+  34013: 'event pass', 31014: 'event pass', 36015: 'event pass', 33016: 'event pass', 35017: 'event pass', 32018: 'login bonus',
+  37019: 'event pass', 36020: 'event pass', 31021: 'event pass', 34022: 'event pass', 21002: 'event pass', 22002: 'login bonus',
+  22001: 'mission' };
 const SHOP_DAYS = 30, SHOP_MIN_PER_DAY = 720;  // coins collected over 30 days, assuming 12 hours' worth a day
 // Damage from spending extra cooking coins on food levels, cheapest-per-damage first, from where you are now.
 // Returns points [coins spent, total] so many budgets can be read off one pass.
@@ -3724,10 +3732,10 @@ function sectionShop() {
         : r.kc ? `<span style="color:var(--pink)">⚠ Keychains (not in the score): ${esc(charName(r.kc.outChar))} leaves the team${r.kc.lost ? `, so ${esc(r.kc.lost)} stops counting (${fmtPct(r.kc.loss)})` : ''}${r.kc.gained ? `; ${esc(r.kc.gained)} starts counting` : ''}. Net ${fmtPct(r.kc.now)}${Math.abs(r.kc.reequip - r.kc.now) > 0.0005 ? `, or ${fmtPct(r.kc.reequip)} after re-equipping the best keychains` : ''}.${(1 + r.gainTeam) * (1 + Math.max(r.kc.now, r.kc.reequip)) < 1 + r.gainMax ? ` Counting keychains, keeping it on the bench is better (${fmtPct(r.gainMax)} vs ${fmtPct((1 + r.gainTeam) * (1 + Math.max(r.kc.now, r.kc.reequip)) - 1)}).` : ''}</span>` : '';
       return `<li class="up${i === 0 ? ' top' : ''}">
         <span class="pos">${i + 1}</span>
-        <div class="what"><div class="name">${esc(r.name)} <span class="pill">${esc(BOOTH_DISH[r.cook] || '')}</span></div><div class="act">At Lv 100: ${fmtPct(r.gain100)} · at Lv 200, promotion 5: ${fmtPct(r.gainTeam)}</div></div>
+        <div class="what"><div class="name">${esc(r.name)} <span class="pill">${esc(BOOTH_DISH[r.cook] || '')}</span>${FREE_OUTFITS[r.id] ? ' <span class="pill" style="border-color:var(--pink);color:var(--pink)">was free</span>' : ''}</div><div class="act">At Lv 100: ${fmtPct(r.gain100)} · at Lv 200, promotion 5: ${fmtPct(r.gainTeam)}</div></div>
         <div class="gain" title="Damage once maxed, plus the food levels its booth coins buy over 30 days">${fmtPct(r.score)}</div>
         <div class="bar" aria-hidden="true"><b style="width:${Math.max(2, Math.min(100, 100 * r.score / (top || 1)))}%"></b></div>
-        <div class="meta" style="flex-direction:column;align-items:flex-start;gap:2px"><span>${team}</span><span>${coin}</span>${kc ? `<span>${kc}</span>` : ''}</div>
+        <div class="meta" style="flex-direction:column;align-items:flex-start;gap:2px">${FREE_OUTFITS[r.id] ? `<span style="color:var(--pink)">Given free before (${esc(D.sets[COSTUME[r.id].set])} ${esc(FREE_OUTFITS[r.id])}). A re-run of this set in the shop gives it free again, so it's a poor use of tickets.</span>` : ''}<span>${team}</span><span>${coin}</span>${kc ? `<span>${kc}</span>` : ''}</div>
       </li>`;
     }).join('');
     const fill = isFinite(R.fillDays) && R.fillDays < 30
