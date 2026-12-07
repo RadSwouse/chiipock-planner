@@ -2139,7 +2139,23 @@ function orderForQueue(ids, isEnabler, dmgOf) {
 }
 const TEAM_TOPS = 10;     // teams kept from the screen for the every-order check
 const ORDER_PRUNE = 1.06; // a team whose best exact-timing order is this far under the leader skips the wobble test
+/* Best team: the search starts from your current team (its shortlist and the order rule both lean on it), so it's run
+   again from its own answer, up to 3 times, until the answer stops improving. */
 function bestTeam(st, base, locked = {}, opts = {}) {
+  let r = bestTeamOnce(st, base, locked, opts);
+  const same = (a, b) => a.slice().sort().join() === b.slice().sort().join();
+  let s = st;
+  for (let pass = 1; pass < 3 && !r.error && !opts.once; pass++) {
+    if (same(r.team, teamOf(s))) break;
+    s = withChange(s, x => { x.team = r.team.slice(); if (r.display) x.treasureEq = Object.assign({}, r.display); });
+    const r2 = bestTeamOnce(s, base, locked, opts);
+    if (r2.error || !(r2.total > r.total * ORDER_TIE) || same(r2.team, r.team)) break;
+    const disp = r2.display || (opts.skipNow ? null : (JSON.stringify(s.treasureEq) !== JSON.stringify(st.treasureEq) ? s.treasureEq : null));
+    r = Object.assign({}, r, { team: r2.team, total: r2.total, spread: r2.spread, evaluated: r.evaluated + r2.evaluated, display: disp });
+  }
+  return r;
+}
+function bestTeamOnce(st, base, locked = {}, opts = {}) {
   // one costume per character, 6 of the 7 characters
   const owned = Object.keys(st.costumes).map(Number).filter(id => COSTUME[id]);
   const byChar = {};
@@ -2164,7 +2180,7 @@ function bestTeam(st, base, locked = {}, opts = {}) {
   const scoreNow = team => { scratch.team = team; return evaluate(scratch, base, null, effects).battle; };  // as you have it now
   const sameEq = (a, b) => [1, 2, 3, 4, 5].every(sr => (+((a || {})[sr]) || 0) === (+((b || {})[sr]) || 0));
   // shortlist per character by solo score: that costume swapped into the current team for its character
-  const K = 3, MAXLIST = 4;
+  const K = opts.K || 3, MAXLIST = opts.maxList || 4;
   const cur = teamOf(st);
   const solo = id => score(cur.filter(t => COSTUME[t].char !== COSTUME[id].char).slice(0, 5).concat([id]));
   const lists = {};
@@ -2214,6 +2230,31 @@ function bestTeam(st, base, locked = {}, opts = {}) {
     }
     groupDisplays = known;
   }
+  // The shortlist judges each outfit inside your current team, so an outfit that only shines next to others (a cooldown
+  // reset, a debuffer) can miss it. Climb from the screen's best teams one outfit at a time over everything you own,
+  // any character, keeping a swap while it scores higher (same order rule as the screen).
+  const climb = team => {
+    let cur = team.slice(), curT = score(inPattern(cur));
+    for (let step = 0; step < 30; step++) {
+      let best = null;
+      for (let i = 0; i < 6; i++) {
+        if (locked[COSTUME[cur[i]].char]) continue;
+        for (const ch of chars) {
+          if (ch !== COSTUME[cur[i]].char && cur.some(id => COSTUME[id].char === ch)) continue;
+          for (const id of (locked[ch] ? [locked[ch]] : byChar[ch])) {
+            if (id === cur[i]) continue;
+            const t2 = cur.slice(); t2[i] = id; const v = score(inPattern(t2)); n++;
+            if (v > curT * 1.0005 && (!best || v > best.v)) best = { v, t2 };
+          }
+        }
+      }
+      if (!best) break; cur = best.t2; curT = best.v;
+    }
+    return { t: curT, team: cur };
+  };
+  { const key = t => t.slice().sort().join(), have = new Set(tops.map(x => key(x.team)));
+    for (const c of tops.slice(0, 3).map(x => climb(x.team))) if (!have.has(key(c.team))) { have.add(key(c.team)); tops.push(c); }
+    tops.sort((a, b) => b.t - a.t); tops = tops.slice(0, K_TOPS); }
   // then every equip order of that team (specials fire in equip order at the start of a fight)
   // (averaged over a few slightly wobbled fights, so an order that only works when timing is exact loses out;
   // the 60 best orders on exact timing get the wobble test)
@@ -2264,7 +2305,24 @@ function bestTeam(st, base, locked = {}, opts = {}) {
       keychains re-checked one by one and every firing order. */
 const TIE = 1.001;  // inside the search: a step has to beat the last one by 0.1%
 const KEEP = 1.02;  // to suggest changing what you have equipped, it has to win by 2% (the fight model's error on tested orders)
+/* Best assists and keychains: like the team, the search leans on what you have equipped, so it's run again from its
+   own answer (up to 3 times) while that finds a better setup. */
 function bestAssists(st, base) {
+  let r = bestAssistsOnce(st, base); if (r.error) return r;
+  const eq0 = {}; for (const id in st.keychains) if (st.keychains[id].eq && KEYCHAIN[id]) eq0[KEYCHAIN[id].char] = +id;
+  let s = st;
+  for (let pass = 1; pass < 3; pass++) {
+    const s2 = withChange(s, x => { x.assistTeam = r.assists.slice(); for (const id in x.keychains) if (KEYCHAIN[id]) x.keychains[id].eq = r.keychains[KEYCHAIN[id].char] == id; });
+    const r2 = bestAssistsOnce(s2, base);
+    if (r2.error || !(r2.total > r.total * TIE) || (r2.assists.join() === r.assists.join() && JSON.stringify(r2.keychains) === JSON.stringify(r.keychains))) break;
+    const teamCh = context(st).chars, kcChange = {};
+    for (const ch in r2.keychains) if (teamCh.has(+ch) && r2.keychains[ch] && r2.keychains[ch] !== (eq0[ch] || 0)) kcChange[ch] = r2.keychains[ch];
+    r = { assists: r2.assists, keychains: r2.keychains, kcChange, total: r2.total, evaluated: r.evaluated + r2.evaluated };
+    s = s2;
+  }
+  return r;
+}
+function bestAssistsOnce(st, base) {
   const owned = Object.keys(st.assists).map(Number).filter(id => ASSIST[id] && st.assists[id].lv >= 1);
   if (!owned.length) return { error: 'Mark the assists you own first.' };
   const k = Math.min(6, owned.length);
@@ -3516,7 +3574,9 @@ function renderRanking() {
     }
   }
   if (!all.length && !Object.keys(doneGroups).length) {
-    box.innerHTML = `<div class="empty">Nothing to rank yet. Add what you own under <b>Your ${catNoun()}</b> below.</div>`;
+    const allMax = ui.cat === 'study' ? D.study.every(n => (+st.study[n.id] || 0) >= n.max) : false;
+    box.innerHTML = allMax ? '<div class="empty">Everything here is at its max level.</div>'
+      : `<div class="empty">Nothing to rank yet. Add what you own under <b>Your ${catNoun()}</b> below.</div>`;
     return;
   }
   const groups = {};
@@ -3594,7 +3654,7 @@ function afterDone() {
   renderRanking(); refreshFeature(); renderEditor();
   if (ui.cat === 'candy' && typeof sectionTeam === 'function') sectionTeam();
 }
-function catNoun() { return { shop: 'trading post', gacha: 'gacha levels & gems', gear: 'weapons & tools', home: 'home items', food: 'food', candy: 'outfits', assist: 'assists', kc: 'keychains', house: 'little house', guide: 'handbook' }[ui.cat]; }
+function catNoun() { return { train: 'training', study: 'study', shop: 'trading post', gacha: 'gacha levels & gems', gear: 'weapons & tools', home: 'home items', food: 'food', candy: 'outfits', assist: 'assists', kc: 'keychains', house: 'little house', guide: 'handbook' }[ui.cat]; }
 
 /* ---------------- inventory editors ---------------- */
 function numInput(id, val, min, max, label) {
