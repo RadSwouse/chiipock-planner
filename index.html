@@ -3445,64 +3445,7 @@ function strongestBoss() {
       <div class="row" style="gap:8px;align-items:center"><label for="next-boss" class="small">Next boss's HP</label>
         <input id="next-boss" inputmode="text" placeholder="e.g. 8.09x" value="${esc(next)}" style="width:7.5em"></div>
       <p class="small" id="next-boss-out" style="margin:0">${need(next)}</p>
-      ${fightLogHTML(hp, sp)}
     </div>`;
-}
-/* Fight log: each boss fight the player records, with the planner's estimate and a snapshot of the setup at the time,
-   so estimates can be checked against the game later (fights lost give the exact damage: boss HP − HP left). */
-const FIGHT_LOG_MAX = 300;
-function fightSnapshot() {
-  return { team: (st.team || []).slice(), assistTeam: (st.assistTeam || []).slice(),
-    kc: Object.keys(st.keychains).filter(id => st.keychains[id].eq).map(id => [+id, st.keychains[id].star, st.keychains[id].lv]),
-    weaponEq: st.weaponEq, toolEq: st.toolEq, treasureEq: Object.assign({}, st.treasureEq), stats: Object.assign({}, st.stats),
-    levels: Object.assign({}, st.levels), mode: st.mode };
-}
-function fightLogHTML(hp, sp) {
-  const L = st.fightLog || [];
-  const rows = L.slice().reverse().slice(0, 25).map(e => {
-    const lost = e.left > 0, dealt = lost ? e.bossHp - e.left : e.bossHp, ratio = lost && e.pred > 0 ? dealt / e.pred : null;
-    const when = new Date(e.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    return `<tr><td>${esc(when)}</td><td>${e.kind === 'sb' ? `SB ${e.level || '?'}` : 'Boss'}${e.speed === 2 ? ' 2×' : ''}</td><td>${fmtNum(e.bossHp)}</td>
-      <td>${lost ? fmtNum(dealt) : 'won'}</td><td>${fmtNum(e.pred)}</td><td>${ratio ? `<b>${fmtNum(ratio * 100)}%</b>` : '<span class="muted">—</span>'}</td>
-      <td><button class="btn" data-fl-del="${e.at}" aria-label="Delete this fight" style="padding:2px 8px">×</button></td></tr>${e.note ? `<tr><td></td><td colspan="6" class="muted small">${esc(e.note)}</td></tr>` : ''}`;
-  }).join('');
-  return `<details id="fightlog"${ui.fightLogOpen ? ' open' : ''} style="margin-top:4px"><summary class="small"><b>Log a boss fight</b> <span class="muted">(${L.length} logged, to check these estimates)</span></summary>
-    <div class="stack" style="gap:8px;margin-top:8px">
-      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
-        <label class="small" style="display:grid;gap:2px">Fight<select id="fl-kind"><option value="sb">Special Battle</option><option value="boss">Boss (stage)</option></select></label>
-        <label class="small" style="display:grid;gap:2px" id="fl-level-l">Level<input id="fl-level" type="number" inputmode="numeric" min="1" max="${SB_BOSS.length}" style="width:5em"></label>
-        <label class="small" style="display:grid;gap:2px">Boss HP<input id="fl-hp" inputmode="text" placeholder="e.g. 383y" style="width:7em"></label>
-        <label class="small" style="display:grid;gap:2px">HP left<input id="fl-left" inputmode="text" placeholder="0 if you won" style="width:7em"></label>
-        <label class="small" style="display:grid;gap:2px">Speed<select id="fl-speed"><option value="1">1×</option><option value="2">2×</option></select></label>
-        <label class="small" style="display:grid;gap:2px">Note<input id="fl-note" placeholder="video name, anything odd" style="width:12em"></label>
-        <button class="btn primary" id="fl-save" type="button">Save fight</button>
-      </div>
-      <p class="muted small" style="margin:0">Saves the estimate above and your setup right now (team, assists, keychains, weapon and tool, Little House, Stats numbers) with the fight, so log it before changing anything. A lost fight gives the exact damage (boss HP − HP left); a win only shows the estimate was high enough. <span id="fl-msg"></span></p>
-      ${L.length ? `<div style="overflow-x:auto"><table class="small" style="border-collapse:collapse;width:100%"><thead><tr><th style="text-align:left">When</th><th style="text-align:left">Fight</th><th>Boss HP</th><th>Dealt</th><th>Estimate</th><th>Dealt ÷ est.</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
-    </div></details>`;
-}
-function bindFightLog(card) {
-  const box = card.querySelector('#fightlog'); if (!box) return;
-  box.ontoggle = () => { ui.fightLogOpen = box.open; };
-  const kind = box.querySelector('#fl-kind'), lvl = box.querySelector('#fl-level'), hpIn = box.querySelector('#fl-hp'), msg = box.querySelector('#fl-msg');
-  const syncKind = () => { box.querySelector('#fl-level-l').hidden = kind.value !== 'sb'; };
-  kind.onchange = syncKind; syncKind();
-  lvl.oninput = () => { const L = Math.floor(+lvl.value); if (L >= 1 && L <= SB_BOSS.length) hpIn.value = fmtNum(SB_BOSS[L - 1][0]); };
-  box.querySelector('#fl-save').onclick = () => {
-    const isSB = kind.value === 'sb', L = Math.floor(+lvl.value), bossHp = parseNum(hpIn.value), leftRaw = box.querySelector('#fl-left').value.trim();
-    const left = leftRaw === '' ? NaN : parseNum(leftRaw), speed = +box.querySelector('#fl-speed').value === 2 ? 2 : 1;
-    if (isSB && !(L >= 1 && L <= SB_BOSS.length)) { msg.textContent = 'Enter the Special Battle level.'; return; }
-    if (!(bossHp > 0)) { msg.textContent = "Enter the boss's HP."; return; }
-    if (!(left >= 0) || left > bossHp) { msg.textContent = 'Enter the HP left (0 if you won).'; return; }
-    const e = specialBattle(); if (!e) { msg.textContent = 'Needs your team and ATK on the Stats tab.'; return; }
-    const pred = (isSB ? e.sp : e.hp) * (speed === 2 ? BOSS_X2 : 1);
-    st.fightLog = (st.fightLog || []).concat({ at: Date.now(), kind: isSB ? 'sb' : 'boss', level: isSB ? L : null, bossHp, left, speed, pred,
-      note: box.querySelector('#fl-note').value.trim().slice(0, 200), snap: fightSnapshot() }).slice(-FIGHT_LOG_MAX);
-    ui.fightLogOpen = true; scheduleSave(); renderMix(); toast('Fight saved');
-  };
-  box.querySelectorAll('[data-fl-del]').forEach(b => b.onclick = () => {
-    st.fightLog = (st.fightLog || []).filter(e => String(e.at) !== b.dataset.flDel); ui.fightLogOpen = true; scheduleSave(); renderMix();
-  });
 }
 function renderMix() {
   const card = $('#mixcard'); if (!card) return;
@@ -3523,7 +3466,6 @@ function renderMix() {
     ${['nr', 'ur', 'sr', 'boss', 'mob'].every(k => +st.stats[k] === 100) ? '<p class="small" style="margin:0;color:var(--pink)">Your status-screen numbers are still the defaults. Rankings depend on them heavily, so enter them below first.</p>' : ''}
 `;
   card.querySelectorAll('[data-go]').forEach(a => a.onclick = e => { e.preventDefault(); showTab(a.dataset.go); });
-  bindFightLog(card);
   const nb = card.querySelector('#next-boss');
   if (nb) nb.oninput = () => {
     try { localStorage.setItem(BOSS_HP_KEY, nb.value); } catch (e) {}
