@@ -1129,13 +1129,27 @@ function robustRuns(fn, k = 6, jitter = 0.15) {
   Object.assign(TIMING, keep);
   return { mean: tot / k, spread: tot > 0 ? (hi - lo) / (tot / k) : 0 };
 }  // experiment knobs (see bossFight)
+/* Buff/debuff count bonus (Dec 2026 client, HuntCalculator.CalculateSkillDamage / CalculateNormalAttackDamage): every hit is
+   × (1 + attacker's Buff Count Damage Bonus × number of different buff types on the team, at most Config 170 = 2)
+   × (1 + boss's Debuff Count Received Damage Bonus × number of different debuff types on the boss, at most Config 171 = 2).
+   Both bonuses start at 0 and nothing in the Dec 2026 data raises them, so today both factors are ×1. The types counted are
+   the game's buff mask (the 8 below plus Buff Count Damage Up itself, which never counts) and debuff mask (the 4 below plus
+   Debuff Count Damage Up). Buff Count Damage Up / Debuff Count Damage Up skills add to the bonuses (AddPercent); Skill
+   Damage Up raises Special Attack & Assist Damage and Special Damage Up raises Special Attack Damage (Multiple), all new. */
+const COUNT_BUFF_BITS = { StatusAttackUp: 1, StatusAttackSpeedUp: 2, StatusCriticalRateUp: 4, StatusCriticalAttackUp: 8, StatusBossDamageUp: 16,
+  StatusMobDamageUp: 32, UniqueSkillDamageUp: 64, SkillDamageUp: 128 };
+const COUNT_DEBUFF_BITS = { StatusAttackDown: 1, StatusDefenceDown: 2, StatusSpeedDown: 4, StatusCriticalDefenceDown: 8 };
+const COUNT_DAMAGE_MAX = { buff: 2, debuff: 2 };
+const bitCount = x => { let n = 0; for (; x; x &= x - 1) n++; return n; };
+// account-wide Buff Count Damage Bonus: its base is 0, so only bonuses that add count (none in the data yet)
+const buffCountBonus0 = agg => Object.values((agg.buckets && agg.buckets.BuffCountDamageBonus) || {}).reduce((a, b) => a + (b.sum || 0), 0);
 function bossFight(st, S, agg, ctx, team, ateam) {
   const FIGHT_S = TIMING.fight || 35;  // the part of the 35 s timer after the first special (see FIGHT_LEAD)
   const TM = TIMING, jit = () => TM.jitter ? (TM.rand() * 2 - 1) * TM.jitter : 0;
   const ivs = [];  // buff/debuff windows: {src, type, calc, v, a, b}
   const APPS = {};  // each buff/debuff's landing times, by source and type (turned into windows below)
   const addBuff = (src, e, v, t) => {
-    if (!['StatusAttackUp', 'StatusBossDamageUp', 'StatusCriticalRateUp', 'StatusCriticalAttackUp', 'StatusDefenceDown', 'StatusCriticalDefenceDown'].includes(e.type)) return;
+    if (!(e.type in COUNT_BUFF_BITS || e.type in COUNT_DEBUFF_BITS || e.type === 'BuffCountDamageUp' || e.type === 'DebuffCountDamageUp')) return;
     const k = src + '|' + e.type;
     (APPS[k] = APPS[k] || { src, type: e.type, calc: e.calc, v, dur: e.buffSec || 0, ts: [] }).ts.push(t);
   };
@@ -1227,17 +1241,26 @@ function bossFight(st, S, agg, ctx, team, ateam) {
     for (const [x0, x1, m] of segs) ivs.push({ src: A.src, type: A.type, calc: A.calc, v: A.v * m, a: x0, b: Math.min(FIGHT_S, x1) });
   } else for (const key in APPS) { const A = APPS[key]; for (const t of A.ts) ivs.push({ src: A.src, type: A.type, calc: A.calc, v: A.v, a: t, b: Math.min(FIGHT_S, t + A.dur) }); }
   // the multiplier from buffs/debuffs up at time x
-  const at = (x, ecr = 0, ecd = 0) => {
-    let atk = 1, boss = 1, cr = 0, cd = 0, def = 1, cdef = 1; const seen = new Set();
+  const bcb0 = buffCountBonus0(agg);
+  // kind: 'u' an outfit special, 'a' an assist skill, anything else a normal attack
+  const at = (x, ecr = 0, ecd = 0, kind) => {
+    let atk = 1, boss = 1, cr = 0, cd = 0, def = 1, cdef = 1, sdu = 0, usdu = 0, bcb = bcb0, dcb = 0, bt = 0, dt = 0; const seen = new Set();
     for (const w of ivs) {
       if (x < w.a - 1e-9 || x >= w.b) continue;
       const key = w.src + w.type + (TM.stackSame ? ':' + w.a : ''); if (seen.has(key)) continue; seen.add(key);
       if (w.type === 'StatusAttackUp') atk += w.v; else if (w.type === 'StatusBossDamageUp') boss += w.v;
       else if (w.type === 'StatusCriticalRateUp') cr += w.v; else if (w.type === 'StatusCriticalAttackUp') cd += w.v;
       else if (w.type === 'StatusDefenceDown') { if (TM.defAdd) def += w.v; else def *= 1 + w.v; } else if (w.type === 'StatusCriticalDefenceDown') { if (TM.defAdd) cdef += w.v; else cdef *= 1 + w.v; }
+      else if (w.type === 'SkillDamageUp') { if (w.calc === 'Multiple') sdu += w.v; } else if (w.type === 'UniqueSkillDamageUp') { if (w.calc === 'Multiple') usdu += w.v; }
+      else if (w.type === 'BuffCountDamageUp') bcb += w.v; else if (w.type === 'DebuffCountDamageUp') dcb += w.v;
+      bt |= COUNT_BUFF_BITS[w.type] || 0; dt |= COUNT_DEBUFF_BITS[w.type] || 0;
     }
     const ce = 1 + Math.min(1, Math.max(0, S.cr + cr + ecr)) * ((S.cd + cd + ecd) * cdef - 1);
-    return atk * boss * def * ce;
+    let m = atk * boss * def * ce;
+    if (bcb) m *= 1 + bcb * Math.min(bitCount(bt), COUNT_DAMAGE_MAX.buff);
+    if (dcb) m *= 1 + dcb * Math.min(bitCount(dt), COUNT_DAMAGE_MAX.debuff);
+    if (kind === 'u') m *= (1 + sdu) * (1 + usdu); else if (kind === 'a') m *= 1 + sdu;
+    return m;
   };
   const k = S.atk * S.boss;
   let special = 0, assist = 0, normal = 0, ceAvg = 0;
@@ -1245,7 +1268,7 @@ function bossFight(st, S, agg, ctx, team, ateam) {
     let sp = 0; const hd = TM.hit ? hitDelay(o.id) : 0;
     if (o.sk) for (const e of o.sk.effects) if (e.type === 'Attack') {
       const hit = lrvRow(e.lv, o.lv) * o.ar * o.cm * S.sr * S.ur;  // no skill coefficient: that's Total Power only
-      for (const t of o.casts) if (t + hd < FIGHT_S) sp += hit * at(t + hd);
+      for (const t of o.casts) if (t + hd < FIGHT_S) sp += hit * at(t + hd, 0, 0, 'u');
     }
     special += sp;
     return { id: o.id, char: o.c.char, normal: o.normal, special: sp * k / FIGHT_S, casts: o.casts, hits: o.casts.map(t => t + hd).filter(x => x < FIGHT_S), hitAt: hd, hitKnown: hitKnown(o.id), nuke: o.deals,
@@ -1260,7 +1283,7 @@ function bossFight(st, S, agg, ctx, team, ateam) {
     let d = 0;
     if (x.sk) for (const e of x.sk.effects) if (e.type === 'Attack') {
       const hit = lrvRow(e.lv, x.lv) * S.sr * S.asd * x.am;
-      for (const t of x.casts) if (t + x.hitAt < FIGHT_S) d += hit * at(t + x.hitAt, x.cr, x.cd);
+      for (const t of x.casts) if (t + x.hitAt < FIGHT_S) d += hit * at(t + x.hitAt, x.cr, x.cd, 'a');
     }
     assist += d;
     return { id: x.id, dmg: d * k / FIGHT_S, casts: x.casts, hits: x.casts.map(t => t + x.hitAt).filter(y => y < FIGHT_S), nuke: !!(x.sk && x.sk.effects.some(e => e.type === 'Attack')),
