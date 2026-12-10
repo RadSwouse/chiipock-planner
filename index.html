@@ -1242,11 +1242,13 @@ function bossFight(st, S, agg, ctx, team, ateam) {
   } else for (const key in APPS) { const A = APPS[key]; for (const t of A.ts) ivs.push({ src: A.src, type: A.type, calc: A.calc, v: A.v, a: t, b: Math.min(FIGHT_S, t + A.dur) }); }
   // the multiplier from buffs/debuffs up at time x
   const bcb0 = buffCountBonus0(agg);
-  // kind: 'u' an outfit special, 'a' an assist skill, anything else a normal attack
-  const at = (x, ecr = 0, ecd = 0, kind) => {
+  // kind: 'u' an outfit special, 'a' an assist skill, anything else a normal attack. own: the source of the skill
+  // whose hit this is. A skill's hit doesn't get the buff/debuff that same cast adds (it counts the windows from just
+  // before it lands): Dec 9 recordings, ~190 special hits read off the damage numbers, matched this to 0.1-0.2%
+  const at = (x, ecr = 0, ecd = 0, kind, own) => {
     let atk = 1, boss = 1, cr = 0, cd = 0, def = 1, cdef = 1, sdu = 0, usdu = 0, bcb = bcb0, dcb = 0, bt = 0, dt = 0; const seen = new Set();
     for (const w of ivs) {
-      if (x < w.a - 1e-9 || x >= w.b) continue;
+      const xx = own && w.src === own ? x - 1e-6 : x; if (xx < w.a - 1e-9 || xx >= w.b) continue;
       const key = w.src + w.type + (TM.stackSame ? ':' + w.a : ''); if (seen.has(key)) continue; seen.add(key);
       if (w.type === 'StatusAttackUp') atk += w.v; else if (w.type === 'StatusBossDamageUp') boss += w.v;
       else if (w.type === 'StatusCriticalRateUp') cr += w.v; else if (w.type === 'StatusCriticalAttackUp') cd += w.v;
@@ -1264,11 +1266,11 @@ function bossFight(st, S, agg, ctx, team, ateam) {
   };
   const k = S.atk * S.boss;
   let special = 0, assist = 0, normal = 0, ceAvg = 0;
-  const slots = O.map(o => {
+  const slots = O.map((o, oi) => {
     let sp = 0; const hd = TM.hit ? hitDelay(o.id) : 0;
     if (o.sk) for (const e of o.sk.effects) if (e.type === 'Attack') {
       const hit = lrvRow(e.lv, o.lv) * o.ar * o.cm * S.sr * S.ur;  // no skill coefficient: that's Total Power only
-      for (const t of o.casts) if (t + hd < FIGHT_S) sp += hit * at(t + hd, 0, 0, 'u');
+      for (const t of o.casts) if (t + hd < FIGHT_S) sp += hit * at(t + hd, 0, 0, 'u', 'o' + oi);
     }
     special += sp;
     return { id: o.id, char: o.c.char, normal: o.normal, special: sp * k / FIGHT_S, casts: o.casts, hits: o.casts.map(t => t + hd).filter(x => x < FIGHT_S), hitAt: hd, hitKnown: hitKnown(o.id), nuke: o.deals,
@@ -1279,11 +1281,11 @@ function bossFight(st, S, agg, ctx, team, ateam) {
   const xs = [...new Set(cuts.map(x => Math.max(0, Math.min(FIGHT_S, x))))].sort((a, b) => a - b);
   let integ = 0; for (let i = 0; i + 1 < xs.length; i++) integ += at((xs[i] + xs[i + 1]) / 2) * (xs[i + 1] - xs[i]);
   for (const o of O) normal += o.normal * integ;
-  const aslots = A.map(x => {
+  const aslots = A.map((x, xi) => {
     let d = 0;
     if (x.sk) for (const e of x.sk.effects) if (e.type === 'Attack') {
       const hit = lrvRow(e.lv, x.lv) * S.sr * S.asd * x.am;
-      for (const t of x.casts) if (t + x.hitAt < FIGHT_S) d += hit * at(t + x.hitAt, x.cr, x.cd, 'a');
+      for (const t of x.casts) if (t + x.hitAt < FIGHT_S) d += hit * at(t + x.hitAt, x.cr, x.cd, 'a', 'a' + xi);
     }
     assist += d;
     return { id: x.id, dmg: d * k / FIGHT_S, casts: x.casts, hits: x.casts.map(t => t + x.hitAt).filter(y => y < FIGHT_S), nuke: !!(x.sk && x.sk.effects.some(e => e.type === 'Attack')),
@@ -3265,9 +3267,9 @@ function refreshFeature() { if (ui.tab === 'up' && FEATURES[ui.cat] && ui.cat !=
    damage = K × fight value × ATK, with K from the Nov 24 recording: the planner's best team took 1,346w off a 1.39x boss
    in a full fight at normal speed, when fight value × ATK was 3.9749e70. Checked since: 7.06x and 7.53x bosses beaten
    with an estimate of 7.58x. Fights vary about ±1%; 2× speed cost ~16% in the recordings. */
-// Special Battle: its timer shows 3m 4s, but a 1.9y boss left at 26.3x HP (1.8737y dealt, Nov 29) matches the fight
-// model at 178.8 s of timer, so about 5 s of it isn't fighting (likely about 3:00 of fight after an intro)
-const BOSS_K = 1.346e72 / 3.9749e70, BOSS_X2 = 0.84, SPECIAL_FIGHT_S = 178.8;
+// Special Battle: a 3m 5s timer (Dec 9 recordings: it ticks down 1 s per second from 3m 5s and the fight ends when
+// it runs out; the first special goes off ~1.2 s after it starts, like FIGHT_LEAD)
+const BOSS_K = 1.346e72 / 3.9749e70, BOSS_X2 = 0.84, SPECIAL_FIGHT_S = 185;
 const BOSS_HP_KEY = 'chiipoke-next-boss';
 const spMemo = { key: null, base: null, val: null };
 function specialBattle() {  // strongest boss (normal fight) and Special Battle boss you can beat, live state
