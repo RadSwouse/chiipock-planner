@@ -2738,7 +2738,6 @@ function foodCoinCurve(st, base, budget) {
   return pts;
 }
 const curveAt = (pts, c) => { let t = pts[0][1]; for (const [x, y] of pts) { if (x > c) break; t = y; } return t; };
-function shopSets(st) { const s = st.shop && Array.isArray(st.shop.sets) ? st.shop.sets : [6, 8]; return s.map(Number); }
 function tradingPost(st, base, sets) {
   sets = sets || shopSets(st);
   const t0 = evaluate(st, base).total, inc0 = cookIncome(st);
@@ -3758,13 +3757,83 @@ function gachaPrizeNote(p) {
   return !lv ? 'new' : lv >= 100 ? 'maxed: spare copies' : `Lv ${lv}`;
 }
 /* ======================= TRADING POST: what to buy with outfit tickets ======================= */
+/* Trading Post schedule. Windows are Japan time: from the game files (Shop / ConditionDateTerm)
+   or seen in the game. Later ones are predicted: the shop keeps two sets open, and when one closes the next set in the
+   10-set loop opens (every switch so far, Jul 10 – Dec 11 2026), for TP_DAYS days (Fruits Dec 11: 35). */
+const TP_LOOP = ['Picnic', 'Circus', 'Edo', 'Music Festival', 'Fantasy', 'Beach', 'Fruits', 'Alice', 'Pumpkin Fest', 'Winter Holiday 2025'];
+const TP_KNOWN = [  // [set, opens, closes] Japan time, source
+  ['Fruits', '2026-07-10T15:00', '2026-08-07T15:00', 'game files'],
+  ['Alice', '2026-07-24T00:00', '2026-08-28T15:00', 'game files'],
+  ['Pumpkin Fest', '2026-08-07T15:00', '2026-09-11T15:00', 'game files'],
+  ['Winter Holiday 2025', '2026-08-28T15:00', '2026-09-26T17:00', 'game files'],
+  ['Picnic', '2026-09-11T15:00', '2026-10-09T15:00', 'game files'],
+  ['Circus', '2026-09-26T17:00', '2026-10-30T14:00', 'game files'],
+  ['Edo', '2026-10-09T15:00', '2026-11-13T15:00', 'game files'],
+  ['Music Festival', '2026-10-30T15:00', '2026-12-01T00:00', 'game files'],
+  ['Fantasy', '2026-11-13T15:00', '2026-12-11T15:00', 'game files'],
+  ['Beach', '2026-12-01T00:00', '2027-01-01T00:00', 'game files'],
+  ['Fruits', '2026-12-11T15:00', '2027-01-15T15:00', 'the game (34d 12h left on Dec 11)'],
+];
+const TP_DAYS = 35, TP_AHEAD = 12, TP_WAIT_TOP = 10;
+const tpJst = x => Date.parse(x + ':00+09:00');
+const tpSetId = name => { const k = Object.keys(D.sets).find(k => D.sets[k] === name); return k ? +k : null; };
+function tpSchedule() {
+  const W = TP_KNOWN.map(([name, a, b, src]) => ({ name, id: tpSetId(name), a: tpJst(a), b: tpJst(b), src, pred: false }));
+  const slots = W.slice(-2).map(w => w.b);   // the two sets open at the end of what's known
+  let li = TP_LOOP.indexOf(W[W.length - 1].name);
+  for (let n = 0; n < TP_AHEAD; n++) {
+    const k = slots[0] <= slots[1] ? 0 : 1, a = slots[k], b = a + TP_DAYS * 864e5;
+    li = (li + 1) % TP_LOOP.length; const name = TP_LOOP[li];
+    W.push({ name, id: tpSetId(name), a, b, src: 'predicted', pred: true }); slots[k] = b;
+  }
+  return W.sort((x, y) => x.a - y.a);
+}
+const tpOpen = (W, t) => W.filter(w => w.a <= t && t < w.b);
+// the next time the shop changes (a set opens or closes) after t: a manual pick lasts until then
+const tpNextChange = (W, t) => Math.min(...W.flatMap(w => [w.a, w.b]).filter(x => x > t));
+// the sets in the shop now: from the schedule, unless you picked them yourself (until the shop's next change)
+function shopSets(st) {
+  const m = st.shop && st.shop.manual;
+  if (m && Array.isArray(st.shop.sets) && !(m.until && Date.now() >= m.until)) return st.shop.sets.map(Number);
+  return tpOpen(tpSchedule(), Date.now()).map(w => w.id).filter(x => x != null);
+}
+const tpDate = (t, pred) => (pred ? '~' : '') + new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+const tpDays = ms => { const d = ms / 864e5; return d >= 1 ? `${Math.floor(d)}d ${Math.floor((d % 1) * 24)}h left` : `${Math.max(0, Math.floor(d * 24))}h left`; };
+function tpWhenPill(W, id, now) {
+  const set = COSTUME[id] && COSTUME[id].set, w = W.find(w => w.id === set && w.b > now);
+  if (!w) return '';
+  return w.a <= now ? ` <span class="pill" title="In the Trading Post now">In shop · until ${tpDate(w.b - 6e4, w.pred)}</span>`
+    : ` <span class="pill"${w.pred ? ' title="Predicted from the shop’s loop"' : ''}>From ${tpDate(w.a, w.pred)}</span>`;
+}
+function tpScheduleHTML(st, W, openNow, chips, now) {
+  const m = st.shop && st.shop.manual && !(st.shop.manual.until && now >= st.shop.manual.until);
+  const open = tpOpen(W, now);
+  const tile = w => `<div style="border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0">
+      <div class="name">${esc(w.name)}</div>
+      <div class="muted small">${tpDate(w.a, w.pred)} – ${tpDate(w.b - 6e4, w.pred || /predicted/.test(w.src))} · ${tpDays(w.b - now)}</div>
+      ${w.pred ? '<div class="muted small">Predicted</div>' : ''}</div>`;
+  const next = W.filter(w => w.a > now).slice(0, 8).map(w =>
+    `<div class="row" style="justify-content:space-between;border-top:1px solid var(--line);padding:5px 0"><span>${esc(w.name)}</span><span class="muted">${tpDate(w.a, w.pred)}</span></div>`).join('');
+  const manualNote = m ? `<p class="small" style="margin:0;color:var(--pink)">Using your picks (${openNow.map(k => esc(D.sets[k] || k)).join(', ')}) until ${tpDate(st.shop.manual.until)}. <button class="chip" data-tpauto>Use the schedule</button></p>` : '';
+  return `<section class="card stack"><div class="row" style="justify-content:space-between"><h2>Trading Post schedule</h2><span class="muted small">Today: ${new Date(now).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span></div>
+      <div class="muted small">Open now</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px">${open.map(tile).join('') || '<div class="empty">Nothing on the schedule right now.</div>'}</div>
+      ${manualNote}
+      <div class="muted small">Coming up</div>
+      <div class="small">${next}</div>
+      <details><summary class="small">Not right? Pick the sets in the shop</summary>
+        <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">${chips}</div>
+        <p class="muted small" style="margin:6px 0 0">Your picks are used until the shop's next change, then the schedule takes over again.</p></details></section>`;
+}
 function sectionShop() {
   const f = $('#feature'); if (!f) return;
   clearTimeout(sectionShop.t);
-  const sets = shopSets(st);
+  const view = ui.tpView === 'wait' ? 'wait' : 'now', now = Date.now();
+  const sched = tpSchedule(), openNow = shopSets(st);
+  const sets = view === 'wait' ? [...new Set(openNow.concat(sched.filter(w => w.b > now).map(w => w.id)))].filter(Boolean) : openNow;
   const deep = st.mode !== 'power';
   // the Button plan and food candy plan inputs don't change outfit scores, so they don't reset this
-  const key = JSON.stringify([Object.assign({}, st, { house: undefined, candy: undefined, fightLog: undefined }), sets]);
+  const key = JSON.stringify([Object.assign({}, st, { house: undefined, candy: undefined, fightLog: undefined }), sets, view]);
   let entry = tpCache.get(key);
   if (!entry) f.innerHTML = '<div class="empty">Scoring the shop…</div>';
   sectionShop.t = setTimeout(() => {
@@ -3774,15 +3843,16 @@ function sectionShop() {
     const chips = avail.map(k => `<button class="chip" data-shopset="${k}" aria-pressed="${sets.includes(k)}">${esc(D.sets[k])}</button>`).join('');
     if (!entry) {
       entry = { R: sets.length ? tradingPost(st, base, sets) : { rows: [], inc0: cookIncome(st), fillDays: Infinity }, rows: {} };
-      tpCache.clear(); tpCache.set(key, entry);
+      if (tpCache.size > 3) tpCache.clear(); tpCache.set(key, entry);
     }
+    if (!entry.top) entry.top = new Set(entry.R.rows.slice().sort((a, b) => b.score - a.score).slice(0, view === 'wait' ? TP_WAIT_TOP : Infinity).map(r => r.id));
     // Boss Fights: each outfit's full team search, filled in a step at a time (below)
     const R = { ...entry.R, rows: entry.R.rows.map(r => {
       const d = deep && entry.rows[r.id]; if (!d) return r;
       const gainTeam = d.gain; return { ...r, gainTeam, gainMax: d.bench, deep: d, kc: d.kc, score: (1 + gainTeam) * (1 + r.coinGain) - 1 };
     }) };
     R.rows.sort((a, b) => b.score - a.score);
-    const left = deep ? R.rows.filter(r => !entry.rows[r.id]).length : 0;
+    const left = deep ? R.rows.filter(r => entry.top.has(r.id) && !entry.rows[r.id]).length : 0;
     const top = R.rows.length ? Math.max(...R.rows.map(r => r.score)) : 1;
     const nameOf = id => costumeName(COSTUME[id]);
     const rows = R.rows.map((r, i) => {
@@ -3790,7 +3860,9 @@ function sectionShop() {
         ? (r.deep.team
           ? `Best team with it: ${r.deep.team.map(id => esc(nameOf(id))).join(' › ')}: <b>${fmtPct(r.gainTeam)}</b> in all (vs ${fmtPct(r.deep.bench)} on the bench)`
           : 'Stays on the bench: no team with it beats your best team, so all of its damage comes from its account-wide bonuses')
-        : deep ? '<span class="muted">Checking the best team with it…</span>'
+        : deep && entry.top.has(r.id) ? '<span class="muted">Checking the best team with it…</span>'
+        : view === 'wait' && deep && r.replaces ? `Quick estimate: joins your team in place of ${esc(nameOf(r.replaces))}: <b>${fmtPct(r.gainTeam)}</b> (full team check only runs for the top ${TP_WAIT_TOP})`
+        : view === 'wait' && deep ? `Quick estimate: stays on the bench (full team check only runs for the top ${TP_WAIT_TOP})`
         : r.replaces
         ? `Joins your team in place of ${esc(nameOf(r.replaces))}: <b>${fmtPct(r.gainTeam)}</b> in all (vs ${fmtPct(r.gainMax)} on the bench)`
         : 'Stays on the bench: your current six outfits deal more, so all of its damage comes from its account-wide bonuses';
@@ -3801,7 +3873,7 @@ function sectionShop() {
         : r.kc ? `<span style="color:var(--pink)">⚠ Keychains (not in the score): ${esc(charName(r.kc.outChar))} leaves the team${r.kc.lost ? `, so ${esc(r.kc.lost)} stops counting (${fmtPct(r.kc.loss)})` : ''}${r.kc.gained ? `; ${esc(r.kc.gained)} starts counting` : ''}. Net ${fmtPct(r.kc.now)}${Math.abs(r.kc.reequip - r.kc.now) > 0.0005 ? `, or ${fmtPct(r.kc.reequip)} after re-equipping the best keychains` : ''}.${(1 + r.gainTeam) * (1 + Math.max(r.kc.now, r.kc.reequip)) < 1 + r.gainMax ? ` Counting keychains, keeping it on the bench is better (${fmtPct(r.gainMax)} vs ${fmtPct((1 + r.gainTeam) * (1 + Math.max(r.kc.now, r.kc.reequip)) - 1)}).` : ''}</span>` : '';
       return `<li class="up${i === 0 ? ' top' : ''}">
         <span class="pos">${i + 1}</span>
-        <div class="what"><div class="name">${esc(r.name)} <span class="pill">${esc(BOOTH_DISH[r.cook] || '')}</span>${FREE_OUTFITS[r.id] ? ' <span class="pill" style="border-color:var(--pink);color:var(--pink)">was free</span>' : ''}</div><div class="act">At Lv 100: ${fmtPct(r.gain100)} · at Lv 200, promotion 5: ${fmtPct(r.gainTeam)}</div></div>
+        <div class="what"><div class="name">${esc(r.name)} <span class="pill">${esc(BOOTH_DISH[r.cook] || '')}</span>${tpWhenPill(sched, r.id, now)}${FREE_OUTFITS[r.id] ? ' <span class="pill" style="border-color:var(--pink);color:var(--pink)">was free</span>' : ''}</div><div class="act">At Lv 100: ${fmtPct(r.gain100)} · at Lv 200, promotion 5: ${fmtPct(r.gainTeam)}</div></div>
         <div class="gain" title="Damage once maxed, plus the food levels its booth coins buy over 30 days">${fmtPct(r.score)}</div>
         <div class="bar" aria-hidden="true"><b style="width:${Math.max(2, Math.min(100, 100 * r.score / (top || 1)))}%"></b></div>
         <div class="meta" style="flex-direction:column;align-items:flex-start;gap:2px">${FREE_OUTFITS[r.id] ? `<span style="color:var(--pink)">Given free before (${esc(D.sets[COSTUME[r.id].set])} ${esc(FREE_OUTFITS[r.id])}). A re-run of this set in the shop gives it free again, so it's a poor use of tickets.</span>` : ''}<span>${team}</span><span>${coin}</span>${kc ? `<span>${kc}</span>` : ''}</div>
@@ -3809,24 +3881,26 @@ function sectionShop() {
     }).join('');
     const fill = isFinite(R.fillDays) && R.fillDays < 30
       ? ` Your booths already make enough to fill every food to its current cap in about ${Math.ceil(R.fillDays)} days, so past that the extra coins mostly get you there sooner, until you raise food caps.` : '';
-    $('#feature').innerHTML = `<section class="card stack"><h2>In the shop now</h2>
-        <div class="row" style="flex-wrap:wrap;gap:6px">${chips}</div>
-        <p class="muted small" style="margin:0">Tap the two sets the Trading Post is selling this month. Outfits you already own can't be bought, so they're left out.</p></section>
-      <section class="card stack"><div class="row" style="justify-content:space-between"><h2>Best outfit for 10 tickets</h2><span class="muted small">${left ? `checking teams… ${R.rows.length - left} of ${R.rows.length}` : 'damage once maxed'}</span></div>
+    $('#feature').innerHTML = `${tpScheduleHTML(st, sched, openNow, chips, now)}
+      <section class="card stack"><div class="row" style="justify-content:space-between"><h2>${view === 'wait' ? 'Worth waiting for' : 'Best outfit for 10 tickets'}</h2><span class="muted small">${left ? `checking teams… ${entry.top.size - left} of ${entry.top.size}` : 'damage once maxed'}</span></div>
+        <div class="row" style="flex-wrap:wrap;gap:6px"><button class="chip" data-tpview="now" aria-pressed="${view === 'now'}">In the shop now</button><button class="chip" data-tpview="wait" aria-pressed="${view === 'wait'}">Worth waiting for</button></div>
+        ${view === 'wait' ? `<p class="muted small" style="margin:0">Outfits from the shop now and every set in the next round of the loop, with when each one is in the shop. The top ${TP_WAIT_TOP} get a full team check; the rest are quick estimates.</p>` : ''}
         ${R.rows.length ? `<ol class="rank">${rows}</ol>` : '<div class="empty">Pick the sets in the shop above.</div>'}
         <p class="muted small" style="margin:0">Max level costs about ${gnum(smallCandies(st, expCost(4, 1, 200)) || 0)} small candies and 200 outfit big candies; the Lv 100 figure is the nearer goal. Promotion adds the same ATK to every 6★ outfit, so the order comes from each outfit's level bonuses and whether it makes your team. Coins: your booths make ${gnum(Math.round(R.inc0))}/min now; an outfit's extra is counted as 12 hours collected a day for 30 days, spent on the food levels that add the most damage.${fill} These outfits' level bonuses come from game data and haven't been checked in the game yet.</p></section>`;
     $('#feature').querySelectorAll('[data-shopset]').forEach(b => b.onclick = () => {
       const k = +b.dataset.shopset, cur = shopSets(st);
-      st.shop = { sets: cur.includes(k) ? cur.filter(x => x !== k) : cur.concat(k) };
+      st.shop = { sets: cur.includes(k) ? cur.filter(x => x !== k) : cur.concat(k), manual: { until: tpNextChange(tpSchedule(), Date.now()) } };
       scheduleSave(); sectionShop();
     });
+    $('#feature').querySelectorAll('[data-tpview]').forEach(b => b.onclick = () => { ui.tpView = b.dataset.tpview; sectionShop(); });
+    $('#feature').querySelectorAll('[data-tpauto]').forEach(b => b.onclick = () => { st.shop = {}; scheduleSave(); sectionShop(); });
     // next outfit's team search, then redraw (stops if you leave the tab or anything changes)
     if (left) {
       const tok = sectionShop.tok = {};
       setTimeout(() => {
         if (sectionShop.tok !== tok || ui.cat !== 'shop' || !$('#feature') || tpCache.get(key) !== entry) return;
         if (entry.B0 === undefined) entry.B0 = tpBaseline(st, base);
-        const next = R.rows.find(r => !entry.rows[r.id]);
+        const next = R.rows.find(r => entry.top.has(r.id) && !entry.rows[r.id]);
         if (next) entry.rows[next.id] = entry.B0 ? tpTeamCheck(st, base, entry.B0, next.id)
           : { gain: next.gainTeam, bench: next.gainMax, team: null, kc: next.kc };
         if (sectionShop.tok === tok) sectionShop();
