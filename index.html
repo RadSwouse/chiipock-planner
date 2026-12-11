@@ -2577,16 +2577,21 @@ function keychainChallengers(st, base, eq) {
         const A = ownedAssist(k.assist);
         if (A) {
           const team = team0.map((a, i) => i === spare ? A.id : a);
-          const h2 = passAt(ch, k.id, lv0, fT(r0), fT, team);
-          if (h2 != null && (hi == null || h2 < hi)) { hi = h2; atBanner = passAt(ch, k.id, lv0, fB(r0), fB, team); swapIn = A.id; swapOut = team0[spare]; }
+          // judged against your current keychain with the same assist swap, so a swap that pays on its own (a stronger
+          // assist in that slot) isn't credited to the keychain
+          const rS = evaluate(withKc(ch, cur, null, team), base);
+          const h2 = passAt(ch, k.id, lv0, Math.max(fT(r0), fT(rS)), fT, team);
+          if (h2 != null && (hi == null || h2 < hi)) { hi = h2; atBanner = passAt(ch, k.id, lv0, Math.max(fB(r0), fB(rS)), fB, team); swapIn = A.id; swapOut = team0[spare]; }
         }
       }
       if (hi == null) continue;
       const exp = D.exp[90]; const beads = exp[hi] != null && exp[lv0] != null ? (exp[hi] - exp[lv0]) / 100 : null;
       // both maxed: the challenger at Lv100 (with the assist swap, if one was used) against the current one at Lv100.
       // One that only passes because the current keychain isn't maxed yet is left out.
-      const r100 = evaluate(withKc(ch, k.id, 100, swapIn ? team0.map(a => a === swapOut ? swapIn : a) : null), base);
-      const gain100 = fT(r100) / fT(c100) - 1, gain100B = fB(r100) / fB(c100) - 1;
+      const teamS = swapIn ? team0.map(a => a === swapOut ? swapIn : a) : null;
+      const r100 = evaluate(withKc(ch, k.id, 100, teamS), base);
+      const c100S = teamS ? evaluate(withKc(ch, cur, 100, teamS), base) : c100;  // the current one maxed, same assists
+      const gain100 = fT(r100) / Math.max(fT(c100), fT(c100S)) - 1, gain100B = fB(r100) / Math.max(fB(c100), fB(c100S)) - 1;
       if (!(gain100 > 5e-4)) continue;
       (out[ch] = out[ch] || []).push({ id: k.id, lv: lv0, at: hi, atBanner, beads, assistOn: on, swapIn, swapOut, gain100, gain100B });
     }
