@@ -3571,6 +3571,199 @@ function itemPill(c) {
   if (c.sub) return `<span class="pill">${esc(c.sub)}</span>`;
   return '';
 }
+/* Keychain merges you can make now. Merges (KeyholderRarityUp): below 4★, 4 of the same
+   keychain at that star make 1 of the next; from 4★ on, 2 of the same keychain plus 2 other keychains of that star,
+   different from each other. A plan can take several merges in a row (4★ → 6★), and can first merge other keychains
+   up to make the fodder a higher merge needs. Never used as fodder ("protected"): equipped keychains, ones that one
+   star up and at Lv 100 would beat what their character has equipped at Lv 100 (its assist swapped in if needed),
+   and the keychain another listed merge builds. Only merges whose keychain beats what its character has equipped,
+   now or once levelled, are listed: the best one per character, with fodder shared out biggest gain first. */
+GROUPS.copies = ['Merges you can make now', ''];
+const KM_NEED = t => t < 4 ? 4 : 2;
+const kmName = id => `${charName(KEYCHAIN[id].char)} × ${assistName(KEYCHAIN[id].assist)}`;
+const kmState = st => {
+  const P = {};
+  for (const id in st.keychains) { const s = st.keychains[id]; if (KEYCHAIN[id] && s && s.star >= 1) P[id] = { star: s.star, n: 1 + Math.max(0, Math.floor(+s.copies || 0)) }; }
+  return { P, made: {}, log: [] };
+};
+const kmClone = S => ({ P: Object.fromEntries(Object.entries(S.P).map(([k, v]) => [k, { ...v }])), made: Object.fromEntries(Object.entries(S.made).map(([t, m]) => [t, { ...m }])), log: S.log.slice() });
+// use up `count` copies of keychain `id` at star T, merging them up from the copies you have (and fodder) if needed
+function kmMake(S, id, T, count, prot) {
+  const e = S.P[id]; if (!e || e.star > T) return false;
+  const need = { [T]: count };
+  for (let t = T - 1; t >= e.star; t--) need[t] = need[t + 1] * KM_NEED(t);
+  if (e.n < need[e.star]) return false;
+  e.n -= need[e.star];
+  for (let t = e.star; t < T; t++) {
+    let pairs = null;
+    if (t >= 4) { pairs = kmPairs(S, t, need[t + 1], id, prot); if (!pairs) return false; }
+    S.log.push({ id: +id, from: t, times: need[t + 1], pairs });
+  }
+  return true;
+}
+// m pairs of keychains at star t for merges of `excl`: each pair two different keychains, neither of them `excl`
+function kmPairs(S, t, m, excl, prot) {
+  const avail = () => {
+    const c = {};
+    for (const j in S.P) if (+j !== +excl && !prot.has(+j) && S.P[j].star === t && S.P[j].n > 0) c[j] = S.P[j].n;
+    const M = S.made[t] || {}; for (const j in M) if (+j !== +excl && M[j] > 0) c[j] = (c[j] || 0) + M[j];
+    return c;
+  };
+  const ok = c => Object.values(c).reduce((a, v) => a + Math.min(v, m), 0) >= 2 * m;
+  let c = avail(), guard = 0;
+  while (!ok(c)) {  // not enough: merge another keychain up to star t, preferring one not in the pile yet, then the most copies
+    if (++guard > 24) return null;
+    let best = null;
+    for (const j in S.P) {
+      const e = S.P[j];
+      if (+j === +excl || prot.has(+j) || !(e.star < t) || e.n <= 0) continue;
+      const score = (c[j] ? 0 : 1e6) + e.n;
+      if (best && score <= best.score) continue;
+      const T2 = kmClone(S);
+      if (kmMake(T2, j, t, 1, prot)) best = { score, j, T2 };
+    }
+    if (!best) return null;
+    S.P = best.T2.P; S.made = best.T2.made; S.log = best.T2.log;
+    (S.made[t] = S.made[t] || {})[best.j] = (S.made[t][best.j] || 0) + 1;
+    c = avail();
+  }
+  const pairs = [];
+  for (let i = 0; i < m; i++) {
+    const ids = Object.keys(c).filter(j => c[j] > 0).sort((a, b) => c[b] - c[a] || (S.P[b].n - S.P[a].n));
+    if (ids.length < 2) return null;
+    for (const j of ids.slice(0, 2)) { c[j]--; const M = S.made[t] || {}; if (M[j] > 0) M[j]--; else S.P[j].n--; }
+    pairs.push([+ids[0], +ids[1]]);
+  }
+  return pairs;
+}
+function kmSteps(log, target) {
+  // one merge per step, in order; fodder from another character says whose it is
+  const tc = KEYCHAIN[target].char;
+  const nm = j => assistName(KEYCHAIN[j].assist) + (KEYCHAIN[j].char !== tc ? ` (${charName(KEYCHAIN[j].char)})` : '');
+  const parts = [];
+  for (const L of log) {
+    if (!L.pairs) { parts.push(`${L.times * 4} ${nm(L.id)} ${L.from}★ → ${L.times > 1 ? L.times + ' × ' : ''}${L.from + 1}★`); continue; }
+    for (const pr of L.pairs) parts.push(`2 ${nm(L.id)} ${L.from}★ + ${nm(pr[0])} + ${nm(pr[1])} → ${nm(L.id)} ${L.from + 1}★`);
+  }
+  return parts.join(' · then ');
+}
+function kmMergePlans(st, base, bt) {
+  const out = [], team0 = assistTeamOf(st).slice(), on = new Set(team0.map(a => ASSIST[a].char));
+  const eqOf = ch => Object.keys(st.keychains).map(Number).find(id => KEYCHAIN[id] && KEYCHAIN[id].char === ch && st.keychains[id].eq && st.keychains[id].star >= 1);
+  const ownedAssist = a => D.assists.find(x => x.char === a && st.assists[x.id] && st.assists[x.id].lv >= 1);
+  // the keychain `id` at `star` (and Lv `lv`) on its character, with its assist swapped in (best slot) if it's off
+  const setKc = (x, id, star, lv) => { const ch = KEYCHAIN[id].char;
+    for (const k of D.keychains) if (k.char === ch && x.keychains[k.id]) x.keychains[k.id].eq = false;
+    x.keychains[id] = Object.assign({}, x.keychains[id] || {}, { star, eq: true }); if (lv) x.keychains[id].lv = lv; };
+  const swapCache = {};
+  const bestWith = (id, star, lv) => {
+    const a = KEYCHAIN[id].assist, plain = evaluate(withChange(st, x => setKc(x, id, star, lv)), base);
+    if (on.has(a)) return { r: plain, team: null };
+    const A = ownedAssist(a); if (!A) return { r: plain, team: null };
+    const key = id + ':' + star + ':' + lv;
+    if (!swapCache[key]) {
+      // the slot where it beats your current keychain by the most, each judged with the same assists
+      const ch = KEYCHAIN[id].char, l100 = lv === 100;
+      let best = { r: plain, team: null }, q0 = plain.total / ref(ch, null, l100);
+      const tries = team0.length < 6 ? [team0.concat(A.id)] : team0.map((_, i) => team0.map((b, j) => j === i ? A.id : b));
+      for (const team of tries) { const r = evaluate(withChange(st, x => { setKc(x, id, star, lv); x.assistTeam = team; }), base); const q = r.total / ref(ch, team, l100); if (q > q0) { q0 = q; best = { r, team }; } }
+      swapCache[key] = best;
+    }
+    return swapCache[key];
+  };
+  const cur100 = {}, curOf = {};
+  for (let ch = 1; ch <= 7; ch++) { const c = eqOf(ch); curOf[ch] = c; cur100[ch] = c ? evaluate(withChange(st, x => { x.keychains[c].lv = 100; }), base).total : bt; }
+  // what a keychain has to beat: your current one (now, or both at Lv 100), with the same assist team if it needs a swap,
+  // so a swap that pays on its own (a stronger assist in that slot) isn't credited to the keychain
+  const refCache = {};
+  function ref(ch, team, lv100) {
+    const r0 = lv100 ? cur100[ch] : bt; if (!team) return r0;
+    const key = ch + ':' + team.join(',') + ':' + lv100;
+    if (refCache[key] == null) { const c = curOf[ch]; refCache[key] = evaluate(withChange(st, x => { x.assistTeam = team; if (c && lv100) x.keychains[c].lv = 100; }), base).total; }
+    return Math.max(r0, refCache[key]);
+  }
+  const rel = (w, ch, lv100) => w.r.total / ref(ch, w.team, lv100) - 1;
+  // protected: equipped ones, and ones that one star up at Lv 100 would beat their character's equipped one at Lv 100
+  const prot = new Set();
+  for (const id in st.keychains) {
+    const s = st.keychains[id], k = KEYCHAIN[id]; if (!k || !s || !(s.star >= 1)) continue;
+    if (s.eq) { prot.add(+id); continue; }
+    if (s.star < 3) continue;
+    if (rel(bestWith(+id, Math.min(7, s.star + 1), 100), k.char, true) > 5e-4) prot.add(+id);
+  }
+  // each character's best plan, on its own
+  const S0 = kmState(st), plans = [];
+  const why = kmMergePlans.why = [];
+  for (let ch = 1; ch <= 7; ch++) {
+    let best = null;
+    for (const k of D.keychains) {
+      const s = st.keychains[k.id]; if (k.char !== ch || !s || !(s.star >= 1) || s.star >= 7) continue;
+      let Smax = 0;
+      for (let S = 7; S > s.star && !Smax; S--) { const T = kmClone(S0); if (kmMake(T, k.id, S, 1, prot)) Smax = S; }
+      if (!Smax) continue;
+      const gMax = rel(bestWith(k.id, Smax, 100), ch, true);
+      why.push({ ch, id: k.id, from: s.star, S: Smax, g100: gMax });
+      if (!(gMax > 5e-4)) continue;  // not even its best merge, maxed, beats the equipped one maxed
+      for (let S = s.star + 1; S <= Smax; S++) {
+        const w = bestWith(k.id, S, null), w100 = bestWith(k.id, S, 100);
+        const gNow = rel(w, ch, false), g100 = rel(w100, ch, true);
+        if (!(gNow > 1e-4) && !(g100 > 5e-4)) continue;
+        const score = gNow > 1e-4 ? 1 + gNow : g100;  // ahead now beats ahead later
+        if (!best || score > best.score) best = { ch, id: k.id, from: s.star, S, gNow, g100, team: gNow > 1e-4 ? w.team : w100.team, score };
+      }
+    }
+    if (best) plans.push(best);
+  }
+  // fodder is shared: biggest gain first, each later plan from what's left (dropping to a lower star if it must)
+  plans.sort((a, b) => b.score - a.score);
+  let S = kmClone(S0); const used = new Set(prot);
+  for (const p of plans) used.add(p.id);
+  for (const p of plans) {
+    let done = null;
+    for (let T = p.S; T > p.from && !done; T--) {
+      const S2 = kmClone(S); S2.log = [];
+      if (kmMake(S2, p.id, T, 1, used)) done = { T, S2 };
+    }
+    if (!done) continue;
+    if (done.T !== p.S) {  // a lower star than it hoped for: does it still pay?
+      const w = bestWith(p.id, done.T, null), w100 = bestWith(p.id, done.T, 100);
+      p.gNow = rel(w, p.ch, false); p.g100 = rel(w100, p.ch, true); p.team = p.gNow > 1e-4 ? w.team : w100.team;
+      if (!(p.gNow > 1e-4) && !(p.g100 > 5e-4)) continue;
+      p.S = done.T;
+    }
+    const log = done.S2.log, before = S.P, afterP = done.S2.P;
+    S = { P: afterP, made: done.S2.made, log: [] };
+    // fodder that's gone for good: keychains whose last copy this plan uses
+    const leftover = afterP[p.id] ? afterP[p.id].n : 0;
+    const k = KEYCHAIN[p.id], s = st.keychains[p.id], nowAhead = p.gNow > 1e-4;
+    const apply = x => {
+      for (const j of Object.keys(before)) {
+        if (+j === p.id || !x.keychains[j]) continue;
+        const n = afterP[j].n;
+        if (n <= 0) { x.keychains[j].star = 0; x.keychains[j].copies = 0; x.keychains[j].eq = false; }
+        else x.keychains[j].copies = n - 1;
+      }
+      x.keychains[p.id].star = p.S; x.keychains[p.id].copies = 0;
+      if (nowAhead) { setKc(x, p.id, p.S, null); if (p.team) x.assistTeam = p.team.slice(); }
+    };
+    let note = '';
+    if (!nowAhead) {
+      // the lowest level at which it passes what you have equipped now
+      let lo = Math.max(1, s.lv || 1), hi = 100;
+      const passes = lv => rel(bestWith(p.id, p.S, lv), p.ch, false) > 0;
+      if (passes(lo)) hi = lo; else while (lo < hi) { const mid = (lo + hi) >> 1; if (passes(mid)) hi = mid; else lo = mid + 1; }
+      const exp = D.exp[90], lv0 = Math.max(1, s.lv || 1), beads = exp[hi] != null && exp[lv0] != null ? (exp[hi] - exp[lv0]) / 100 : null;
+      note = `Overtakes your equipped ${curOf[p.ch] ? assistName(KEYCHAIN[curOf[p.ch]].assist) : 'keychain'} once levelled: passes it at Lv ${hi}${beads ? ` (${fmtNum(beads)} beads from Lv ${lv0})` : ''}; gain shown is at Lv 100`;
+    } else if (p.g100 > p.gNow + 0.005) note = `${fmtPct(p.g100)} once both are Lv 100`;
+    if (p.team) note += (note ? ' · ' : '') + `with ${ASSIST[p.team.find(a => !team0.includes(a))].name} as an assist${team0.find(a => !p.team.includes(a)) ? ` in place of ${ASSIST[team0.find(a => !p.team.includes(a))].name}` : ''}`;
+    if (leftover > 0) note += (note ? ' · ' : '') + `${leftover} spare ${s.star}★ ${leftover === 1 ? 'copy' : 'copies'} left over`;
+    out.push({ apply, cat: 'kc', key: `kcm:${p.id}:${p.S}`, name: kmName(p.id), char: k.char, star: s.star,
+      action: `${s.star}★ → ${p.S}★${nowAhead ? (s.eq ? '' : ', then equip it') : ''}`, gain: nowAhead ? p.gNow : p.g100,
+      cost: { res: 'copies', n: 0, text: kmSteps(log, p.id) }, note });
+  }
+  return out;
+}
+CATEGORIES.kc = (st, base, bt) => keychainCandidates(st, base, bt).filter(c => !/:star$/.test(c.key)).concat(kmMergePlans(st, base, bt));
 function renderRanking() {
   if (ui.cat === 'shop') return;
   if (ui.cat === 'food') renderCandyPlan();
@@ -3594,8 +3787,10 @@ function renderRanking() {
   const groups = {};
   for (const c of all) (groups[resKey(c)] = groups[resKey(c)] || []).push(c);
   const order = (GROUP_ORDER[ui.cat] || []).concat(Object.keys(groups)).filter((k, i, a) => a.indexOf(k) === i && (groups[k] || doneGroups[k]));
+  if (ui.cat === 'kc' && !groups.copies) order.unshift('__kcm');  // no merges to suggest: say so
   let html = '';
   for (const g of order) {
+    if (g === '__kcm') { const W = (kmMergePlans.why || []).slice().sort((x, y) => y.g100 - x.g100).slice(0, 5); html += `<section class="stack" style="gap:8px"><div class="group-h"><h3>Merges you can make now</h3></div><div class="empty">No merges that could overtake current keychains.</div>${W.length ? `<details><summary class="muted small">Closest ones you could make</summary><div class="small">${W.map(w => `${esc(kmName(w.id))} ${w.from}★ → ${w.S}★: ${fmtPct(w.g100)} at Lv 100 vs ${esc(KEYCHAIN[Object.keys(st.keychains).map(Number).find(i => KEYCHAIN[i] && KEYCHAIN[i].char === w.ch && st.keychains[i].eq)] ? assistName(KEYCHAIN[Object.keys(st.keychains).map(Number).find(i => KEYCHAIN[i] && KEYCHAIN[i].char === w.ch && st.keychains[i].eq)].assist) : 'nothing')} maxed`).join('<br>')}</div></details>` : '<p class="muted small" style="margin:0">None of your keychains has enough copies and fodder for a merge.</p>'}</section>`; continue; }
     if (!groups[g]) {
       html += `<section class="stack" style="gap:8px"><div class="group-h"><h3>${esc((GROUPS[g] || [g])[0])}</h3>
         <span style="color:var(--mint);font-weight:600">All entries max level!</span></div></section>`;
