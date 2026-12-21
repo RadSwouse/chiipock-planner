@@ -578,6 +578,7 @@ const ASSIST_BY_CHAR = {}; for (const a of D.assists) ASSIST_BY_CHAR[a.char] = a
 const FOOD = {}; for (const f of D.foods) FOOD[f.id] = f;
 const TREASURE = {}; for (const t of D.treasures) TREASURE[t.id] = t;
 const KEYCHAIN = {}; for (const k of D.keychains) KEYCHAIN[k.id] = k;
+let KC_MAX = 7;  // highest keychain star
 const GUIDE = {}; for (const g of D.guidebook) GUIDE[g.id] = g;
 const HOME = {}; for (const h of D.homeItems) HOME[h.id] = h;
 const GEAR = { weapon: {}, tool: {} }; for (const g of D.gear || []) GEAR[g.kind][g.id] = g;
@@ -1822,7 +1823,7 @@ function keychainCandidates(st, base, bt) {
       out.push({ apply: ap, cat: 'kc', key: 'kc:' + k.id + ':lv', name, char: k.char, action: `Lv ${L} → ${L + 1}`, star: s.star,
         gain: gainOf(base, bt, st2), cost: { res: 'kcboost', n: (exp[L + 1] - exp[L]) / 100 } });
     }
-    if (s.star < 7) {
+    if (s.star < KC_MAX) {
       const ap = x => { x.keychains[k.id].star = s.star + 1; }, st2 = withChange(st, ap);
       // merging takes 4 of the same keychain at the same star up to 4★ (yours + 3 spares); from 4★ on, 2 of it (yours
       // + 1 spare) and 2 other keychains of that star. Levels carry over, so the merged one keeps the highest level.
@@ -2970,7 +2971,7 @@ function gachaGains(st, base) {
   const KO = n => n <= 4 ? 0 : 2 * KO(n - 1) + 2 * KF(n - 1);
   const kcPool = gachaPool('kc', 0), ups = [], fed = new Set();
   for (const id in st.keychains) {
-    const s = st.keychains[id], s0 = +s.star || 0; if (!s.eq || s0 < 1 || s0 >= 7 || !KEYCHAIN[id]) continue;
+    const s = st.keychains[id], s0 = +s.star || 0; if (!s.eq || s0 < 1 || s0 >= KC_MAX || !KEYCHAIN[id]) continue;
     const dUp = Math.max(0, rel(withChange(st, x => { x.keychains[id].star = s0 + 1; })));
     if (!(dUp > 0)) continue;
     fed.add(+id);
@@ -3282,7 +3283,7 @@ function specialBattle() {  // strongest boss (normal fight) and Special Battle 
   const key = JSON.stringify(Object.assign({}, st, { house: undefined, fightLog: undefined }));
   if (spMemo.key === key && spMemo.base === base) return spMemo.val;
   const hp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 16).mean * (+st.stats.atk);
-  // Special Battle: the same fight run for its 3m 4s timer. The fight value is damage per second, so the total scales
+  // Special Battle: the same fight run for its 3m 5s timer. The fight value is damage per second, so the total scales
   // by the longer window (buffs and debuffs stay stacked longer, so per second it comes out higher too)
   const F0 = TIMING.fight, F1 = SPECIAL_FIGHT_S - FIGHT_LEAD; TIMING.fight = F1;
   let sp; try { sp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 16).mean * (+st.stats.atk) * F1 / F0; } finally { TIMING.fight = F0; }
@@ -3514,7 +3515,7 @@ function strongestBoss() {
   return `<div class="stack" style="gap:6px;border-top:1px solid var(--line);padding-top:10px">
       <div class="row" style="justify-content:space-between"><h3>Strongest boss you can beat</h3><span class="muted small">full fight, normal speed</span></div>
       <p style="margin:0"><b style="font-size:1.25rem">${fmtNum(hp)}</b> boss HP <span class="muted small">(about ${fmtNum(hp * 0.99)}–${fmtNum(hp * 1.01)}, as fights vary)</span></p>
-      <p style="margin:0">Special Battle (3m 4s): <b>${fmtNum(sp)}</b> boss HP <span class="muted small">(about ${fmtNum(sp * 0.99)}–${fmtNum(sp * 1.01)})</span></p>
+      <p style="margin:0">Special Battle (3m 5s): <b>${fmtNum(sp)}</b> boss HP <span class="muted small">(about ${fmtNum(sp * 0.99)}–${fmtNum(sp * 1.01)})</span></p>
       <div class="row" style="gap:8px;align-items:center"><label for="next-boss" class="small">Next boss's HP</label>
         <input id="next-boss" inputmode="text" placeholder="e.g. 8.09x" value="${esc(next)}" style="width:7.5em"></div>
       <p class="small" id="next-boss-out" style="margin:0">${need(next)}</p>
@@ -3692,7 +3693,7 @@ function kmMergePlans(st, base, bt) {
     const s = st.keychains[id], k = KEYCHAIN[id]; if (!k || !s || !(s.star >= 1)) continue;
     if (s.eq) { prot.add(+id); continue; }
     if (s.star < 3) continue;
-    if (rel(bestWith(+id, Math.min(7, s.star + 1), 100), k.char, true) > 5e-4) prot.add(+id);
+    if (rel(bestWith(+id, Math.min(KC_MAX, s.star + 1), 100), k.char, true) > 5e-4) prot.add(+id);
   }
   // each character's best plan, on its own
   const S0 = kmState(st), plans = [];
@@ -3700,9 +3701,9 @@ function kmMergePlans(st, base, bt) {
   for (let ch = 1; ch <= 7; ch++) {
     let best = null;
     for (const k of D.keychains) {
-      const s = st.keychains[k.id]; if (k.char !== ch || !s || !(s.star >= 1) || s.star >= 7) continue;
+      const s = st.keychains[k.id]; if (k.char !== ch || !s || !(s.star >= 1) || s.star >= KC_MAX) continue;
       let Smax = 0;
-      for (let S = 7; S > s.star && !Smax; S--) { const T = kmClone(S0); if (kmMake(T, k.id, S, 1, prot)) Smax = S; }
+      for (let S = KC_MAX; S > s.star && !Smax; S--) { const T = kmClone(S0); if (kmMake(T, k.id, S, 1, prot)) Smax = S; }
       if (!Smax) continue;
       const gMax = rel(bestWith(k.id, Smax, 100), ch, true);
       why.push({ ch, id: k.id, from: s.star, S: Smax, g100: gMax });
@@ -4225,7 +4226,7 @@ function editKeychains() {
     const eqv = D.cfx[k.equip] ? fxVal(D.cfx[k.equip].fx, Math.max(1, s.lv || 1)) : 0;
     return `<div class="item${s.star ? '' : ' off'}"><div class="nm">${esc(charName(k.char))} × ${esc(assistName(k.assist))}<br>
       <span class="muted">equipped: ${esc(charName(k.char))} ATK +${fmtNum(eqv * 100)}%</span></div>
-      <div class="ctl"><label for="kc-st-${k.id}">Stars<select id="kc-st-${k.id}">${[0, 1, 2, 3, 4, 5, 6, 7].map(n => `<option value="${n}"${n === (s.star || 0) ? ' selected' : ''}>${n ? n + '★' : 'none'}</option>`).join('')}</select></label>
+      <div class="ctl"><label for="kc-st-${k.id}">Stars<select id="kc-st-${k.id}">${Array.from({ length: KC_MAX + 1 }, (_, n) => n).map(n => `<option value="${n}"${n === (s.star || 0) ? ' selected' : ''}>${n ? n + '★' : 'none'}</option>`).join('')}</select></label>
       ${numInput('kc-lv-' + k.id, s.lv || 1, 1, 100, 'Lv')}${numInput('kc-cp-' + k.id, s.copies || 0, 0, 999, 'Spare')}
       <label for="kc-eq-${k.id}"><input type="checkbox" id="kc-eq-${k.id}"${s.eq ? ' checked' : ''}${s.star ? '' : ' disabled'}>On</label></div></div>`;
   }).join('')}</div>`;
@@ -4403,7 +4404,7 @@ function onEdit(e) {
     if (ui.cat === 'assist') setTimeout(sectionAssistSlots, 0);
   } else if ((m = id.match(/^kc-(st|lv|eq|cp)-(\d+)$/))) {
     const s = st.keychains[m[2]] || { star: 0, lv: 1, eq: false };
-    if (m[1] === 'st') s.star = clampInt(el.value, 0, 7);
+    if (m[1] === 'st') s.star = clampInt(el.value, 0, KC_MAX);
     else if (m[1] === 'lv') s.lv = clampInt(el.value, 1, 100);
     else if (m[1] === 'cp') s.copies = clampInt(el.value, 0, 999);
     else {
