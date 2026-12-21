@@ -1491,7 +1491,15 @@ function evaluate(st2, base, opts, effects) {
 
 /* ---------------- state helpers ---------------- */
 const clone = o => JSON.parse(JSON.stringify(o));
-function withChange(st, fn) { const s = clone(st); fn(s); return s; }
+// a working copy for what-ifs: leaves out the fight log and Total Power history, which no estimate reads, so their
+// size never slows the rankings down (each ranking makes thousands of these copies)
+const LITE_SKIP = ['fightLog', 'tpHistory'];
+function cloneLite(o) {
+  const keep = LITE_SKIP.map(k => o[k]); if (keep.every(v => v === undefined)) return clone(o);
+  LITE_SKIP.forEach(k => { o[k] = undefined; });
+  try { return clone(o); } finally { LITE_SKIP.forEach((k, i) => { o[k] = keep[i]; }); }
+}
+function withChange(st, fn) { const s = cloneLite(st); fn(s); return s; }
 
 /* ---------------- candidate upgrades ----------------
    {cat, key, name, sub, action, gain, cost:{res, n}|null, note} */
@@ -1748,7 +1756,7 @@ const OUTFIT_STAFFS = { set: 1, lvs: [150, 200], n: 10 };
 const missionStaffs = (c, from, to) => c.set === OUTFIT_STAFFS.set ? OUTFIT_STAFFS.lvs.filter(l => l > from && l <= to) : [];
 const staffMemo = new Map();
 function staffGain(st, base, n) {
-  const key = n + '|' + JSON.stringify(st);
+  const key = n + '|' + JSON.stringify(Object.assign({}, st, { fightLog: undefined, tpHistory: undefined }));
   if (staffMemo.has(key)) return staffMemo.get(key);
   let s = st, left = n, g = 1;
   for (;;) {
@@ -3272,8 +3280,9 @@ function refreshFeature() { if (ui.tab === 'up' && FEATURES[ui.cat] && ui.cat !=
    damage = K × fight value × ATK, with K from the Nov 24 recording: the planner's best team took 1,346w off a 1.39x boss
    in a full fight at normal speed, when fight value × ATK was 3.9749e70. Checked since: 7.06x and 7.53x bosses beaten
    with an estimate of 7.58x. Fights vary about ±1%; 2× speed cost ~16% in the recordings. */
-// Special Battle: a 3m 5s timer (Dec 9 recordings: it ticks down 1 s per second from 3m 5s and the fight ends when
-// it runs out; the first special goes off ~1.2 s after it starts, like FIGHT_LEAD)
+// Special Battle: a 3m 4s timer (Dec 21 recording, 3.3.0: it shows 3m 4s from the start, ticks 1 s per second and the
+// fight ends 184 s after it starts; the first special went off ~2.8 s in. The Dec 9 recordings read 3m 5s with the first
+// special ~1.2 s in, which these numbers still use until the new timing is confirmed)
 const BOSS_K = 1.346e72 / 3.9749e70, BOSS_X2 = 0.84, SPECIAL_FIGHT_S = 185;
 const BOSS_HP_KEY = 'chiipoke-next-boss';
 const spMemo = { key: null, base: null, val: null };
@@ -3283,7 +3292,7 @@ function specialBattle() {  // strongest boss (normal fight) and Special Battle 
   const key = JSON.stringify(Object.assign({}, st, { house: undefined, fightLog: undefined }));
   if (spMemo.key === key && spMemo.base === base) return spMemo.val;
   const hp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 16).mean * (+st.stats.atk);
-  // Special Battle: the same fight run for its 3m 5s timer. The fight value is damage per second, so the total scales
+  // Special Battle: the same fight run for its 3m 4s timer. The fight value is damage per second, so the total scales
   // by the longer window (buffs and debuffs stay stacked longer, so per second it comes out higher too)
   const F0 = TIMING.fight, F1 = SPECIAL_FIGHT_S - FIGHT_LEAD; TIMING.fight = F1;
   let sp; try { sp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 16).mean * (+st.stats.atk) * F1 / F0; } finally { TIMING.fight = F0; }
@@ -3515,7 +3524,7 @@ function strongestBoss() {
   return `<div class="stack" style="gap:6px;border-top:1px solid var(--line);padding-top:10px">
       <div class="row" style="justify-content:space-between"><h3>Strongest boss you can beat</h3><span class="muted small">full fight, normal speed</span></div>
       <p style="margin:0"><b style="font-size:1.25rem">${fmtNum(hp)}</b> boss HP <span class="muted small">(about ${fmtNum(hp * 0.99)}–${fmtNum(hp * 1.01)}, as fights vary)</span></p>
-      <p style="margin:0">Special Battle (3m 5s): <b>${fmtNum(sp)}</b> boss HP <span class="muted small">(about ${fmtNum(sp * 0.99)}–${fmtNum(sp * 1.01)})</span></p>
+      <p style="margin:0">Special Battle (3m 4s): <b>${fmtNum(sp)}</b> boss HP <span class="muted small">(about ${fmtNum(sp * 0.99)}–${fmtNum(sp * 1.01)})</span></p>
       <div class="row" style="gap:8px;align-items:center"><label for="next-boss" class="small">Next boss's HP</label>
         <input id="next-boss" inputmode="text" placeholder="e.g. 8.09x" value="${esc(next)}" style="width:7.5em"></div>
       <p class="small" id="next-boss-out" style="margin:0">${need(next)}</p>
