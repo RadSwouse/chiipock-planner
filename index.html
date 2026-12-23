@@ -3019,11 +3019,65 @@ function gachaValue(kind, lv, gains) {
 }
 const GACHA_DRAWS = { wt: 35, as: 35, kc: 5 };  // draws per 1,500 gems (the Keychain gacha is 300 gems a draw)
 function gachaLevelNeed(lv) { return (D.gachaLevels || [])[lv - 1] || 0; }
+/* Weapons & Tools, looking ahead. A weapon's owned ATK jumps about 52x at Lv 100, which scoring only the next level never
+   sees. So the draws are played forward on average luck: every item gets its share of copies, levels as the copies come
+   in, passes 1 in 5 spare copies up once it's maxed, and the gacha itself levels up (better odds). Your damage is
+   re-scored in full whenever an item reaches Lv 100 or a new one arrives (so gains that share one pool aren't added
+   twice), and the gacha is worth its best average gain per draw over any stretch ahead: total log gain / draws. Copies
+   you already hold toward the next level aren't known, so they count as none. Looks at most WT_AHEAD draws ahead
+   (about a year of free pulls). */
+const WT_AHEAD = 40000, WT_STEP = 35;
+function wtAhead(st, base, lv = +((st.gacha || {}).wt || {}).lv || 1, prog = +((st.gacha || {}).wt || {}).prog || 0) {
+  const t0 = evaluate(st, base).total, out = { rate: 0, draws: 0, gain: 0, at: {} }; if (!(t0 > 0)) return out;
+  const C = D.gearCopies, kinds = ['weapon', 'tool'], L = {}, held = {}, order = {}, next = {}, pools = {};
+  for (const k of kinds) {
+    order[k] = D.gear.filter(g => g.kind === k).sort((a, b) => a.id - b.id); L[k] = {}; held[k] = {}; next[k] = {};
+    order[k].forEach((g, i) => { L[k][g.id] = gearLv(st, k, g.id); held[k][g.id] = 0; next[k][g.id] = order[k].slice(i + 1).find(x => !x.limited); });
+  }
+  const eq = gearEq(st, 'weapon'), owned = k => { const o = {}; for (const id in L[k]) if (L[k][id] > 0) o[id] = L[k][id]; return o; };
+  const total = () => {
+    const s = withChange(st, x => { x.weapons = owned('weapon'); x.tools = owned('tool'); }); let t = evaluate(s, base).total;
+    const top = order.weapon.filter(g => L.weapon[g.id] > 0 && (!eq || g.star >= eq.star)).sort((a, b) => b.star - a.star || L.weapon[b.id] - L.weapon[a.id])[0];
+    if (top && (!eq || top.id !== eq.id)) { s.weaponEq = top.id; t = Math.max(t, evaluate(s, base).total); }
+    return t;
+  };
+  for (let n = WT_STEP, look = WT_STEP; n <= WT_AHEAD; n += WT_STEP) {
+    let hit = false;
+    for (const it of pools[lv] || (pools[lv] = gachaPool('wt', lv))) held[it.type][it.id] += it.p * WT_STEP;
+    for (const k of kinds) for (const g of order[k]) {
+      const id = g.id;
+      while (L[k][id] < 100 && held[k][id] >= (L[k][id] ? C[L[k][id] - 1] : 1)) {
+        held[k][id] -= L[k][id] ? C[L[k][id] - 1] : 1; L[k][id]++;
+        if (L[k][id] === 1 || L[k][id] === 100) { hit = true; if (L[k][id] === 100) out.at[k + ':' + id] = n; }
+      }
+      if (L[k][id] >= 100 && held[k][id] > 0) { const nx = next[k][id]; if (nx) held[k][nx.id] += held[k][id] / 5; held[k][id] = 0; }
+    }
+    prog += WT_STEP; while (lv < gachaMax('wt') && prog >= gachaLevelNeed(lv)) { prog -= gachaLevelNeed(lv); lv++; }
+    if (hit || n >= look) {
+      if (n >= look) look = n * 2;
+      const g = Math.log(total() / t0); if (g / n > out.rate) { out.rate = g / n; out.draws = n; out.gain = g; }
+    }
+  }
+  return out;
+}
+/* The weapons that reach Lv 100 within that look-ahead: copies still needed, when (in draws) and what each is worth alone. */
+function wtToMax(st, base, ahead) {
+  const t0 = evaluate(st, base).total, C = D.gearCopies, rows = [];
+  for (const g of D.gear) {
+    const lv = gearLv(st, g.kind, g.id), at = ahead.at[g.kind + ':' + g.id]; if (g.kind !== 'weapon' || !lv || lv >= 100 || !at) continue;
+    const gain = evaluate(withChange(st, x => { x.weapons = Object.assign({}, x.weapons, { [g.id]: 100 }); }), base).total / t0 - 1;
+    let copies = 0; for (let l = lv; l < 100; l++) copies += C[l - 1];
+    if (gain > 0.0005) rows.push({ id: g.id, name: g.name, star: g.star, lv, copies, at, gain });
+  }
+  return rows.sort((a, b) => a.at - b.at);
+}
+/* What one draw is worth: the look-ahead for Weapons & Tools (its next copies if nothing ahead adds damage). */
+const gachaDraw = (kind, lv, gains, ahead) => kind === 'wt' && ahead && ahead.rate > 0 ? ahead.rate : gachaValue(kind, lv, gains).perDraw;
 /* Spend gems 1,500 at a time on whichever gacha is worth most right then; Weapons & Tools / Assists levels go up as
    the draws add up (paid draws only; free draws come on top). */
-function gachaPlan(st, gains, gems) {
+function gachaPlan(st, gains, gems, ahead) {
   const G = st.gacha || {}, lv = { wt: +(G.wt || {}).lv || 1, as: +(G.as || {}).lv || 1 }, prog = { wt: +(G.wt || {}).prog || 0, as: +(G.as || {}).prog || 0 };
-  const cache = {}, perPull = k => { const key = k + (lv[k] || 0); if (!(key in cache)) cache[key] = GACHA_DRAWS[k] * gachaValue(k, lv[k] || 0, gains).perDraw; return cache[key]; };
+  const cache = {}, perPull = k => { const key = k + (lv[k] || 0); if (!(key in cache)) cache[key] = GACHA_DRAWS[k] * gachaDraw(k, lv[k] || 0, gains, ahead); return cache[key]; };
   const pulls = { wt: 0, as: 0, kc: 0 }, ups = []; let gain = 0;
   for (let i = 0; i < Math.floor(gems / GC.cost.pull); i++) {
     const k = ['wt', 'as', 'kc'].reduce((b, x) => perPull(x) > perPull(b) ? x : b, 'wt');
@@ -3046,7 +3100,7 @@ if (typeof module !== 'undefined') module.exports = {
   fmtNum, parseNum, fmtPct, group, fxVal, lrvRow, expCost, blankState, context, buildEffects, aggregate,
   effectiveStats, evaluate, makeBaseline, tradingPost, shopSets, candidates, efficiency, bestTeam, bestAssists, bestKeychains, keychainChallengers, bestGear, GEAR, summary,
   boothPlan, boothSettings, slotRate, BOOTH_DISH, STARS, nodeCost, guideLevel, guideMissing, homeLv, sceneOpen, homeName, HOME, COSTUME, ASSIST, FOOD, TREASURE, KEYCHAIN, GUIDE, STAR, STATS, SHORT, RES, charName, assistName, costumeName,
-  condText, assistStar, withChange, predictStats, candyStrength, candyTrainBonus, TIMING, gachaPool, gachaGains, gachaValue, gachaPlan, gachaLevelNeed, gachaMax, GACHA_NAMES, GACHA_DRAWS, clone, teamOf, assistTeamOf, DEFAULT_STACK, stackMode, bestDisplay,
+  condText, assistStar, withChange, predictStats, candyStrength, candyTrainBonus, TIMING, gachaPool, gachaGains, gachaValue, gachaPlan, wtAhead, wtToMax, gachaLevelNeed, gachaMax, GACHA_NAMES, GACHA_DRAWS, clone, teamOf, assistTeamOf, DEFAULT_STACK, stackMode, bestDisplay,
 };
 
 </script>
@@ -3220,7 +3274,7 @@ const CAT_INTRO = {
   kc: 'Keychain equip bonuses increase the character\'s ATK. Star bonuses only count while the keychain\'s assist is equipped. 1 bead = 100 EXP, and leftover EXP carries into the next level.',
   gear: 'Obtained from the Gacha. Every one you own gives its bonus effect, and the one weapon and one tool you equip also give their equip bonus. Enter what you own and its level; Handbook weapon & tool sets are then worked out for you.',
   shop: 'Which outfit to trade 10 outfit tickets for. Every outfit you don\'t own yet from the sets in the shop is scored by the damage it adds once maxed (Lv 200, promotion 5): its level bonuses and promotion count for the whole account wherever it sits, plus anything it adds by joining the team. The extra cooking coins it makes in your booths count as the food levels they buy.',
-  gacha: 'Where your gems add the most damage. Each pull is scored by every prize it can give: its chance per draw times what one more copy adds (a new item, a share of its next level, or a keychain merge), plus its share of the next level of any Handbook set it belongs to. Weapons & Tools and Assists odds get better as their gacha levels up; Keychain odds never change. Everything uses what you\'ve entered in the other tabs.',
+  gacha: 'Where your gems add the most damage. Each pull is scored by every prize it can give: its chance per draw times what one more copy adds (a new item, a share of its next level, or a keychain merge), plus its share of the next level of any Handbook set it belongs to. Weapons & Tools also looks ahead to weapons reaching Lv 100, where their owned ATK jumps about 52×. Weapons & Tools and Assists odds get better as their gacha levels up; Keychain odds never change. Everything uses what you\'ve entered in the other tabs.',
   house: 'Displayed bonuses of all 5 shelves and keychains\' equip bonuses add up per stat into one multiplier. Every item you own also provides a bonus when it isn\'t displayed.',
   guide: 'Dishes entries level up with your foods: each level needs every dish in the set at that level, so the ranking shows which foods to raise. Home events level up from seeing one scene enough times, and sets and memories unlock once. Weapons, tools and assists come from the gacha, so they\'re shown but not ranked.',
   home: 'Every home item adds ATK per level. Ranking is based on max level Handbook bonus. Recommended layouts are based on home items that still have handbook levels.',
@@ -4134,7 +4188,7 @@ function sectionGacha() {
     const G = st.gacha, gains = gachaGains(st, base);
     const lvOf = k => k === 'kc' ? 0 : G[k].lv;
     const val = {}; for (const k of ['wt', 'as', 'kc']) val[k] = gachaValue(k, lvOf(k), gains);
-    const per = k => val[k].perDraw * GACHA_DRAWS[k];
+    const ahead = wtAhead(st, base), per = k => gachaDraw(k, lvOf(k), gains, ahead) * GACHA_DRAWS[k], looks = ahead.rate > 0;
     const order = ['wt', 'as', 'kc'].sort((a, b) => per(b) - per(a));
     const costText = { wt: '1 pull = 35 draws for 1,500 gems', as: '1 pull = 35 draws for 1,500 gems', kc: '5 draws for 1,500 gems (300 each)' };
     const rows = `<ol class="rank">${order.map((k, i) => `<li class="up${i === 0 ? ' top' : ''}">
@@ -4143,9 +4197,9 @@ function sectionGacha() {
         <div class="gain" title="Expected change in total damage per 1,500 gems">${fmtPct(Math.expm1(per(k)))}</div>
         <div class="bar" aria-hidden="true"><b style="width:${Math.max(2, Math.min(100, 100 * per(k) / (per(order[0]) || 1)))}%"></b></div>
         <div class="meta" style="flex-direction:column;align-items:flex-start;gap:2px"><span>per 1,500 gems${bannerText(per(k)) ? ' · ' + bannerText(per(k)) : ''}</span>
-          ${val[k].parts.slice(0, 3).map(p => `<span>${esc(gachaPrizeName(p))} (${esc(gachaPrizeNote(p))}): ${fmtPct(Math.expm1(p.v * GACHA_DRAWS[k]))}</span>`).join('')}</div>
+          ${k === 'wt' && looks ? `<span>Looking ahead: the next ${gnum(ahead.draws)} draws (${gachaTime(ahead.draws)} of free pulls) add about ${fmtPct(Math.expm1(ahead.gain))} in all</span>` : val[k].parts.slice(0, 3).map(p => `<span>${esc(gachaPrizeName(p))} (${esc(gachaPrizeNote(p))}): ${fmtPct(Math.expm1(p.v * GACHA_DRAWS[k]))}</span>`).join('')}</div>
       </li>`).join('')}</ol>`;
-    const plan = G.gems >= 1500 ? gachaPlan(st, gains, G.gems) : null;
+    const plan = G.gems >= 1500 ? gachaPlan(st, gains, G.gems, ahead) : null;
     const planHtml = plan ? `<section class="card stack"><h2>Spending your ${gnum(G.gems)} gems</h2>
         <div class="items">${['wt', 'as', 'kc'].filter(k => plan.pulls[k]).map(k => `<div class="item"><div class="nm">${GACHA_NAMES[k]}</div>
           <div class="small" style="text-align:right">${k === 'kc' ? `${gnum(plan.pulls[k] * 5)} draws` : `${gnum(plan.pulls[k])} pull${plan.pulls[k] === 1 ? '' : 's'} of 35`} <span class="muted">· ${gnum(plan.pulls[k] * 1500)} gems</span></div></div>`).join('')}</div>
@@ -4156,17 +4210,24 @@ function sectionGacha() {
     const lvCard = ['wt', 'as'].map(k => {
       const L = G[k].lv, max = gachaMax(k);
       if (L >= max) return `<div class="item"><div class="nm">${GACHA_NAMES[k]}</div><div class="small">Lv ${L} (max)</div></div>`;
-      const left = gachaLevelNeed(L) - G[k].prog, nxt = gachaValue(k, L + 1, gains).perDraw * 35;
+      const left = gachaLevelNeed(L) - G[k].prog, nxt = gachaDraw(k, L + 1, gains, k === 'wt' ? wtAhead(st, base, L + 1, 0) : null) * 35;
       const ms = gachaMilestones(k).map(m => `<br><span class="muted">First ${m.star}★ drops at Lv ${m.lv}: ${gnum(m.draws)} draws, ${gachaTime(m.draws)} of free pulls, or ${gnum(Math.ceil(m.draws / 35) * 1500)} gems</span>`).join('');
       return `<div class="item"><div class="nm">${GACHA_NAMES[k]} <span class="muted">Lv ${L} → ${L + 1}</span><br>
           <span class="muted">${gnum(G[k].prog)} / ${gnum(gachaLevelNeed(L))} (${Math.floor(100 * G[k].prog / gachaLevelNeed(L))}%) · ${gnum(left)} draws to go: ${gachaTime(left)} of free pulls, or ${gnum(Math.ceil(left / 35) * 1500)} gems</span>${ms}</div>
         <div class="small" style="text-align:right">a pull at Lv ${L + 1}: <b>${fmtPct(nxt)}</b><br><span class="muted">now ${fmtPct(per(k))}</span></div></div>`;
     }).join('');
+    const toMax = wtToMax(st, base, ahead).slice(0, 10);
+    const maxCard = toMax.length ? `<section class="card stack"><h2>Weapons on the way to Lv 100</h2>
+        <p class="small" style="margin:0">A weapon's owned ATK jumps about 52× when it reaches Lv 100, so most of the Weapons & Tools gacha's value arrives there.</p>
+        <div class="items">${toMax.map(w => `<div class="item"><div class="nm">${esc(w.name)} <span class="pill st${w.star}">${w.star}★</span> <span class="muted">Lv ${w.lv}</span><br><span class="muted">${gnum(w.copies)} more copies · about ${gnum(w.at)} draws: ${gachaTime(w.at)} of free pulls</span></div>
+          <div class="small" style="text-align:right"><b>${fmtPct(w.gain)}</b><br><span class="muted">at Lv 100</span></div></div>`).join('')}</div>
+        <p class="muted small" style="margin:0">On average luck, counting the gacha's level-ups along the way. Copies you already hold toward the next level aren't counted, so it can be a little sooner. Each gain is for that weapon alone.</p></section>` : '';
     $('#feature').innerHTML = `<section class="card stack"><div class="row" style="justify-content:space-between"><h2>Where gems do the most</h2><span class="muted small">expected damage</span></div>
         ${rows}
         ${order[0] === 'kc' ? '<p class="small" style="margin:0;color:var(--pink)">Keychain pulls are scored as progress toward the next merge of each equipped keychain on your team, up to 7★: its share of the copies that merge needs, or of the 2 other keychains of that star when those take longer to collect (your unequipped keychains count first). The damage only arrives when a merge completes, so it comes in big jumps, not a little per pull.</p>' : ''}
         <p class="muted small" style="margin:0">Only prizes that add damage as things stand are counted: a keychain you don\'t have equipped only counts as one of the other keychains a merge takes, and a new assist that would need a team slot counts as nothing.</p></section>
       ${planHtml}
+      ${maxCard}
       <section class="card stack"><h2>Gacha levels</h2><div class="items">${lvCard}</div>
         <p class="muted small" style="margin:0">Free pulls: 3 a day on each (105 draws). Levels past 15 are assumed to take 20,000 draws each until checked.</p></section>`;
   }, 30);
