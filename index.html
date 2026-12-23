@@ -1093,7 +1093,7 @@ const OUTFIT_GAP = 1;
    go 0.5 s apart from a standing start but back to back after a quiet stretch (Nov 23 recording: two specials one
    frame apart). The assist queue works the same way with a 2 s wait. Small timing wobble in the game makes an order whose
    hits land right at a buff's edge (or right at the end of the fight) swing between fights, so orders are scored on
-   the average of a few wobbled fights (robustRuns), and orders within 2% are treated as a tie.
+   the average of many wobbled fights (robustRuns), with the finalists run the most.
    NEW OUTFIT SETS: add each new outfit's hit time to HIT_S (from the game files, or timed from a screen recording:
    seconds from the special's icon lighting up to the boss's HP dropping; Nov 23: Neverland Rakko, A Touch of
    Autumn Chiikawa and Moon Festival Shisa, calibrated on Mermaid Island Hachiware and Pumpkin Fest Usagi; Dec 2:
@@ -1123,16 +1123,21 @@ function assistHitDelay(assistChar) { return ASSIST_HIT_S[assistChar] != null ? 
    gate opens. Same for every outfit measured, so one constant. It adds up to ~1.2 s over a Special Battle. */
 const FIRE_DELAY = 0.05;
 var TIMING = { fire: FIRE_DELAY, kcGate: true, kcOnePer: false, kcLeadOwned: true, kcTeamOnly: true, ogap: 0.5, atkGate: true, hit: true, stackSame: true, sharedObj: true, jitter: 0, cdCast: 1, defAdd: true, fight: FIGHT_S - FIGHT_LEAD, rand: Math.random };
-const ORDER_TIE = 1.02;  // the fight model can't tell orders apart closer than this (its error on the tested orders)
-function robustRuns(fn, k = 6, jitter = 0.15) {
-  const keep = Object.assign({}, TIMING); let tot = 0, lo = Infinity, hi = 0;
+const ORDER_TIE = 1.02;  // assists: an order has to win by this much on exact timing to replace yours
+/* Average of k fights whose special timing wobbles a little. WOBBLE is measured: specials timed in five recordings repeat
+   within about 0.05 s. Every call uses the same k wobbles, so two teams or orders meet the same luck. spread is the
+   5th to 95th percentile range over the mean. */
+const WOBBLE = 0.05, TEAM_TIE = 1.002, FINAL_RUNS = 160;
+function robustRuns(fn, k = 24, jitter = WOBBLE) {
+  const keep = Object.assign({}, TIMING), v = [];
   for (let i = 0; i < k; i++) {
-    let seed = 1013 + i * 7919;
-    Object.assign(TIMING, { jitter, rand: () => (seed = (seed * 16807) % 2147483647) / 2147483647 });
-    const v = fn(); tot += v; lo = Math.min(lo, v); hi = Math.max(hi, v);
+    let a = Math.imul(i + 1, 0x9E3779B1) >>> 0;  // mulberry32, well-mixed seeds (small seeds made the first wobbles lean one way)
+    Object.assign(TIMING, { jitter, rand: () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; } });
+    v.push(fn());
   }
   Object.assign(TIMING, keep);
-  return { mean: tot / k, spread: tot > 0 ? (hi - lo) / (tot / k) : 0 };
+  const tot = v.reduce((x, y) => x + y, 0), o = v.slice().sort((x, y) => x - y), cut = Math.floor(k * 0.05);
+  return { mean: tot / k, spread: tot > 0 ? (o[k - 1 - cut] - o[cut]) / (tot / k) : 0 };
 }  // experiment knobs (see bossFight)
 /* Buff/debuff count bonus (Dec 2026 client, HuntCalculator.CalculateSkillDamage / CalculateNormalAttackDamage): every hit is
    × (1 + attacker's Buff Count Damage Bonus × number of different buff types on the team, at most Config 170 = 2)
@@ -2163,16 +2168,19 @@ const ORDER_PRUNE = 1.06; // a team whose best exact-timing order is this far un
    again from its own answer, up to 3 times, until the answer stops improving. */
 function bestTeam(st, base, locked = {}, opts = {}) {
   let r = bestTeamOnce(st, base, locked, opts);
-  const same = (a, b) => a.slice().sort().join() === b.slice().sort().join();
-  let s = st;
+  const key = t => t.slice().sort().join(), same = (a, b) => key(a) === key(b);
+  let s = st; const rivals = new Map(), note = x => { for (const f of x.finals || []) { const k = key(f.team); if (!rivals.has(k) || f.total > rivals.get(k).total) rivals.set(k, f); } };
+  if (!r.error) note(r);
   for (let pass = 1; pass < 3 && !r.error && !opts.once; pass++) {
     if (same(r.team, teamOf(s))) break;
     s = withChange(s, x => { x.team = r.team.slice(); if (r.display) x.treasureEq = Object.assign({}, r.display); });
     const r2 = bestTeamOnce(s, base, locked, opts);
-    if (r2.error || !(r2.total > r.total * ORDER_TIE) || same(r2.team, r.team)) break;
+    if (r2.error) break; note(r2);
+    if (!(r2.total > r.total * TEAM_TIE) || same(r2.team, r.team)) break;
     const disp = r2.display || (opts.skipNow ? null : (JSON.stringify(s.treasureEq) !== JSON.stringify(st.treasureEq) ? s.treasureEq : null));
     r = Object.assign({}, r, { team: r2.team, total: r2.total, spread: r2.spread, evaluated: r.evaluated + r2.evaluated, display: disp });
   }
+  if (!r.error) r.rivals = [...rivals.values()].filter(f => !same(f.team, r.team)).sort((a, b) => b.total - a.total);
   return r;
 }
 function bestTeamOnce(st, base, locked = {}, opts = {}) {
@@ -2276,9 +2284,9 @@ function bestTeamOnce(st, base, locked = {}, opts = {}) {
     for (const c of tops.slice(0, 3).map(x => climb(x.team))) if (!have.has(key(c.team))) { have.add(key(c.team)); tops.push(c); }
     tops.sort((a, b) => b.t - a.t); tops = tops.slice(0, K_TOPS); }
   // then every equip order of that team (specials fire in equip order at the start of a fight)
-  // (averaged over a few slightly wobbled fights, so an order that only works when timing is exact loses out;
-  // the 60 best orders on exact timing get the wobble test)
-  const rs = team => robustRuns(() => score(team), 8);
+  // (averaged over wobbled fights, so an order that only works when timing is exact loses out: the 60 best orders on
+  // exact timing get 8 fights, the best 8 of those 48, and the best teams meet in a final of FINAL_RUNS each)
+  const rs = (team, k) => { n += k; return robustRuns(() => score(team), k); };
   // a quick look first (your order's rotations + 114 spread-out orders); all 720 only if it comes within ORDER_PRUNE
   // of the leader (the order effect is up to ~10%, so a team's best of 120 orders sits within a few % of its best)
   const bestOrder = (team, floor = 0) => {
@@ -2293,28 +2301,31 @@ function bestTeamOnce(st, base, locked = {}, opts = {}) {
     for (const p of all) look(p);
     det.sort((a, b) => b[0] - a[0]);
     if (det[0][0] < floor) return null;  // can't catch the leader even on its best timing
-    // hits near the 35 s mark or a debuff's edge make some orders swing a lot between fights: among the orders the
-    // model can't tell apart (within ORDER_TIE of the best average), pick the steadiest
-    const runs = det.slice(0, 60).map(([, perm]) => { n++; const r = rs(perm); return { team: perm, total: r.mean, spread: r.spread }; });
-    const top = Math.max(...runs.map(r => r.total));
-    return runs.filter(r => r.total * ORDER_TIE >= top).sort((a, b) => a.spread - b.spread || b.total - a.total)[0];
+    const top = det.slice(0, 60).map(([, perm]) => ({ team: perm, total: rs(perm, 8).mean })).sort((a, b) => b.total - a.total).slice(0, 8)
+      .map(x => { const r = rs(x.team, 48); return { team: x.team, total: r.mean, spread: r.spread }; }).sort((a, b) => b.total - a.total);
+    // orders within TEAM_TIE of the best: the steadiest
+    return top.filter(r => r.total * TEAM_TIE >= top[0].total).sort((a, b) => a.spread - b.spread)[0];
   };
-  const now = opts.skipNow ? [] : teamOf(st);
-  const curR = now.length === 6 ? robustRuns(() => scoreNow(now), 24) : null;  // more runs: a swingy current order needs them for a fair average
-  let nowBest = now.length === 6 ? bestOrder(now) : null;
-  // your own order stands unless another beats it by more than the model can resolve
-  if (nowBest && nowBest.total <= curR.mean * ORDER_TIE) nowBest = { team: now.slice(), total: curR.mean, spread: curR.spread };
-  let win = nowBest;
+  const runsF = opts.finalRuns || FINAL_RUNS, now = opts.skipNow ? [] : teamOf(st);
+  const curR = now.length === 6 ? robustRuns(() => scoreNow(now), runsF) : null;
+  const final = c => { const r = rs(c.team, runsF); return { team: c.team, total: r.mean, spread: r.spread }; };
+  let nowBest = now.length === 6 ? final(bestOrder(now)) : null;
+  // your own order stands unless another one beats it by more than the averages can blur
+  if (nowBest && nowBest.total <= curR.mean * TEAM_TIE) nowBest = { team: now.slice(), total: curR.mean, spread: curR.spread };
+  let lead = nowBest ? nowBest.total : 0; const cands = [];
   for (const c of tops) {
     if (nowBest && c.team.slice().sort().join() === now.slice().sort().join()) continue;
-    const bo = bestOrder(c.team, win ? win.total / ORDER_PRUNE : 0); if (bo && (!win || bo.total > win.total * ORDER_TIE)) win = bo;
+    const bo = bestOrder(c.team, lead / ORDER_PRUNE); if (bo) { cands.push(bo); lead = Math.max(lead, bo.total); }
   }
+  const finals = cands.sort((a, b) => b.total - a.total).slice(0, opts.finalists || 6).map(final); if (nowBest) finals.push(nowBest);
+  let win = nowBest;
+  for (const f of finals) if (f !== nowBest && (!win || f.total > win.total * (win === nowBest ? TEAM_TIE : 1))) win = f;
   if (!win) return { error: 'No team found.' };
   // the display that goes with the winner (and with a reorder of your current outfits), if it isn't the one you have
   const dispOf = team => { if (!tagConds.length || opts.skipNow) return null; const k = classOf(team);
     const eq = dispC[k] ? bestDisplay(withChange(st, x => { x.team = team.slice(); x.treasureEq = dispC[k]; }), base, { quick: true }).eq : null;
     return eq && !sameEq(eq, st.treasureEq) ? eq : null; };
-  return { team: win.team, total: win.total, spread: win.spread, evaluated: n, current: curR, reorder: nowBest,
+  return { team: win.team, total: win.total, spread: win.spread, evaluated: n, current: curR, reorder: nowBest, finals,
     display: dispOf(win.team), reorderDisplay: nowBest ? dispOf(nowBest.team) : null, groupDisplays };
 }
 /* Best 6 assists, the order to equip them in, and each character's keychain, chosen together: a keychain's star
@@ -2699,7 +2710,7 @@ function tpTeamCheck(st, base, B0, cId) {
     const bench = B0.total * sc(own) / sc(st);
     // on the team: the best team and order that include it
     const r = bestTeam(own, base, { [c.char]: cId }, { skipNow: true, groupDisplays: B0.groupDisplays || undefined });
-    const joins = !r.error && r.total > bench * ORDER_TIE;
+    const joins = !r.error && r.total > bench * TEAM_TIE;
     return { bench: bench / B0.total - 1, team: joins ? r.team : null, spread: joins ? r.spread : 0,
       gain: (joins ? r.total : bench) / B0.total - 1, kc: joins ? tpKeychains(st, base, own, r.team) : null };
   });
@@ -3349,11 +3360,11 @@ function specialBattle() {  // strongest boss (normal fight) and Special Battle 
   if (teamOf(s2).length < 6 || !(+st.stats.atk > 0)) return null;
   const key = JSON.stringify(Object.assign({}, st, { house: undefined, fightLog: undefined }));
   if (spMemo.key === key && spMemo.base === base) return spMemo.val;
-  const hp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 16).mean * (+st.stats.atk);
+  const hp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 48).mean * (+st.stats.atk);
   // Special Battle: the same fight run for its 3m 4s timer. The fight value is damage per second, so the total scales
   // by the longer window (buffs and debuffs stay stacked longer, so per second it comes out higher too)
   const F0 = TIMING.fight, F1 = SPECIAL_FIGHT_S - FIGHT_LEAD; TIMING.fight = F1;
-  let sp; try { sp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 16).mean * (+st.stats.atk) * F1 / F0; } finally { TIMING.fight = F0; }
+  let sp; try { sp = BOSS_K * robustRuns(() => evaluate(s2, base).battle, 48).mean * (+st.stats.atk) * F1 / F0; } finally { TIMING.fight = F0; }
   spMemo.key = key; spMemo.base = base; spMemo.val = { hp, sp };
   return spMemo.val;
 }
@@ -4626,6 +4637,13 @@ function runTeam() {
     renderTeamResult();
   }, 30);
 }
+// the next best outfit combinations, each in its own best order, with how far behind they are
+function rivalsHTML(r) {
+  const L = (r.rivals || []).filter(f => f.total > r.total * 0.95).slice(0, 4); if (!L.length) return '';
+  const nm = ids => ids.map(id => esc(costumeName(COSTUME[id]))).join(', ');
+  return `<div class="small" style="margin-top:6px"><b>Next best teams</b>, each in its best order:<ul style="margin:4px 0 0;padding-left:1.2em">${L.map(f => { const d = f.total / r.total - 1, gone = r.team.filter(id => !f.team.includes(id)), add = f.team.filter(id => !r.team.includes(id));
+    return `<li><b>${d > -0.0005 ? 'about even' : fmtPct(d)}</b>: ${nm(add)} instead of ${nm(gone)}${d > -0.01 ? ' <span class="muted">(within the ±1% margin of error)</span>' : ''}</li>`; }).join('')}</ul></div>`;
+}
 function renderTeamResult() {
   const box = $('#team-result'); if (!box) return;
   const r = ui.teamResult; if (!r) { box.innerHTML = ''; return; }
@@ -4640,9 +4658,10 @@ function renderTeamResult() {
     <div class="small muted">This order: ${steady(r.spread || 0)}${r.current ? ` · yours now: ${steady(r.current.spread)}` : ''}.</div>
     <ol>${r.team.map(id => `<li>${esc(costumeName(COSTUME[id]))}</li>`).join('')}</ol>
     ${dispNote(r.display)}
-    ${r.gain < 1e-6 ? '<div class="small">Your team and order are already the best the planner can find. It treats orders within 2% as a tie, since that\'s as finely as its fight model matches real fights.</div>'
+    ${r.gain > 1e-6 && r.gain < 0.01 ? '<div class="small">A small edge: estimates match real fights to about ±1%, so this could go either way.</div>' : ''}
+    ${r.gain < 1e-6 ? '<div class="small">Your team and order are already the best the planner can find.</div>'
       : r.team.slice().sort().join() === teamOf(st).slice().sort().join() ? '<div class="small">Same outfits as now, in a better order.</div><div class="row"><button class="btn primary" id="use-team">Use this order</button></div>'
-      : '<div class="row"><button class="btn primary" id="use-team">Use this team</button></div>'}</div>
+      : '<div class="row"><button class="btn primary" id="use-team">Use this team</button></div>'}${rivalsHTML(r)}</div>
     ${reo ? `<div class="result"><div>Or keep your outfits and only change the order: <b>${fmtPct(cur > 0 ? reo.total / cur - 1 : 0)}</b></div>
       <ol>${reo.team.map(id => `<li>${esc(costumeName(COSTUME[id]))}</li>`).join('')}</ol>
       ${dispNote(r.reorderDisplay)}
