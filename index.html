@@ -3964,9 +3964,9 @@ function renderRanking() {
   box.querySelectorAll('[data-done]').forEach(btn => btn.onclick = () => {
     const c = byKey[btn.dataset.done]; if (!c || !c.apply) return;
     const prev = clone(st);
-    const moved = applyAndPredict(c.apply);
+    const moved = applyAndPredict(c.apply), used = spendBigCandies(prev, st);
     afterDone();
-    toast(`${c.name}: ${c.action}${statNote(moved)}`, () => { st = prev; afterDone(); toast('Undone'); });
+    toast(`${c.name}: ${c.action}${used}${statNote(moved)}`, () => { st = prev; afterDone(); toast('Undone'); });
   });
   box.querySelectorAll('[data-more]').forEach(b => b.onclick = () => { ui.showAll[b.dataset.more] = !ui.showAll[b.dataset.more]; renderRanking(); });
 }
@@ -3979,6 +3979,21 @@ function applyAndPredict(mut) {
   st.statsAuto = st.statsAuto || {};
   for (const k of moved) { st.stats[k] = upd[k]; st.statsAuto[k] = true; }
   return moved;
+}
+/* A cap raise marked ✓ Done takes its Cooking / Little House Big Candies off the number entered in that plan, stopping at 0
+   (the game covers any shortfall with normal Big Candies). Typing a cap or promotion in by hand is a correction, so it
+   doesn't. Returns the toast's note. */
+function spendBigCandies(before, now) {
+  let food = 0, house = 0;
+  for (const f of D.foods) { const a = before.foods[f.id], b = now.foods[f.id]; if (!a || !b) continue;
+    for (let c = a.cap || 100; c < (b.cap || 100); c += 20) food += (D.foodCapCost[f.capGroup] || [])[Math.round((c - 100) / 20)] || 0; }
+  for (const t of D.treasures) { const a = before.treasures[t.id], b = now.treasures[t.id]; if (!a || !b) continue;
+    for (let p = a.promo || 0; p < (b.promo || 0); p++) house += D.treasurePromo[p] || 0; }
+  let note = '';
+  const take = (o, k, n, name) => { const had = o ? +o[k] || 0 : 0; if (!n || !(had > 0)) return;
+    o[k] = Math.max(0, had - n); note += ` · ${o[k]} ${name} Big Cand${o[k] === 1 ? 'y' : 'ies'} left`; };
+  take(now.candy, 'have', food, 'Cooking'); take(now.house, 'candies', house, 'Little House');
+  return note;
 }
 const statNote = moved => moved.length ? ` · ${moved.length} stat${moved.length === 1 ? '' : 's'} updated` : '';
 function afterDone() {
