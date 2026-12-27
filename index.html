@@ -1161,6 +1161,12 @@ const buffCountBonus0 = agg => Object.values((agg.buckets && agg.buckets.BuffCou
    Dec 26 on three recorded fights: with Chiikawa's Muchauman keychain (+4.9%) on, the special hits fit his +259% ATK
    buff at x1.049. Shimajiro deals damage and lowers DEF; his keychain is "Skill Damage", so his DEF debuff is left alone. */
 const assistBuffMul = (sk, tg) => sk && !sk.effects.some(e => e.type === 'Attack') ? (tg.mul.AssistAttack || 1) * (tg.mul.AssistSkillDamage || 1) : 1;
+/* Assist hits, read off the damage numbers in three recordings (Dec 26, 61 assist hits, all within 0.6%):
+   - they use the ATK of the outfit in slot 1 (its own ATK rate x its character's ATK bonus): x409.5 with Winter Holiday
+     2026 Momonga there, x191.1 with Winter Holiday 2025 Momonga, though Autumn Chiikawa (x383) was in slot 2 both times;
+   - a keychain's assist Critical Damage bonus (Pajama Partyers) multiplies Critical Damage: +1,100% was x12. */
+const assistLead = (st, agg, team) => { const c = COSTUME[(team || [])[0]]; if (!c) return 1;
+  return group(c.ar, (st.costumes[c.id] && st.costumes[c.id].lv) || 1) * ((agg.chars[c.char] && agg.chars[c.char].Attack) || 1); };
 function bossFight(st, S, agg, ctx, team, ateam) {
   const FIGHT_S = TIMING.fight || 35;  // the part of the 35 s timer after the first special (see FIGHT_LEAD)
   const TM = TIMING, jit = () => TM.jitter ? (TM.rand() * 2 - 1) * TM.jitter : 0;
@@ -1238,7 +1244,7 @@ function bossFight(st, S, agg, ctx, team, ateam) {
     const ah = TM.hit ? assistHitDelay(a.char) : 0;
     const bm = assistBuffMul(sk, tg);
     if (sk) for (const t of tl[i]) for (const e of sk.effects) if (e.type !== 'Attack') addBuff('a' + i, e, lrvRow(e.lv, lv) * bm, t + ah);
-    return { id, a, lv, sk, am, casts: tl[i], hitAt: ah, cr: tg.add.AssistCriticalRate || 0, cd: tg.add.AssistCriticalDamage || 0 };
+    return { id, a, lv, sk, am, casts: tl[i], hitAt: ah, cr: tg.add.AssistCriticalRate || 0, cd: tg.mul.AssistCriticalDamage || 1 };
   });
   /* Buff/debuff windows (StatusEffectController, Nov 24). Each skill effect owns ONE status-effect object, and every
      cast adds that same object again: it stacks one more copy (+v), restarts the shared timer, and the timer then
@@ -1265,7 +1271,7 @@ function bossFight(st, S, agg, ctx, team, ateam) {
   // kind: 'u' an outfit special, 'a' an assist skill, anything else a normal attack. own: the source of the skill
   // whose hit this is. A skill's hit doesn't get the buff/debuff that same cast adds (it counts the windows from just
   // before it lands): Dec 9 recordings, ~190 special hits read off the damage numbers, matched this to 0.1-0.2%
-  const at = (x, ecr = 0, ecd = 0, kind, own) => {
+  const at = (x, ecr = 0, ecd = 1, kind, own) => {
     let atk = 1, boss = 1, cr = 0, cd = 0, def = 1, cdef = 1, sdu = 0, usdu = 0, bcb = bcb0, dcb = 0, bt = 0, dt = 0; const seen = new Set();
     for (const w of ivs) {
       const xx = own && w.src === own ? x - 1e-6 : x; if (xx < w.a - 1e-9 || xx >= w.b) continue;
@@ -1277,7 +1283,7 @@ function bossFight(st, S, agg, ctx, team, ateam) {
       else if (w.type === 'BuffCountDamageUp') bcb += w.v; else if (w.type === 'DebuffCountDamageUp') dcb += w.v;
       bt |= COUNT_BUFF_BITS[w.type] || 0; dt |= COUNT_DEBUFF_BITS[w.type] || 0;
     }
-    const ce = 1 + Math.min(1, Math.max(0, S.cr + cr + ecr)) * ((S.cd + cd + ecd) * cdef - 1);
+    const ce = 1 + Math.min(1, Math.max(0, S.cr + cr + ecr)) * ((S.cd + cd) * ecd * cdef - 1);
     let m = atk * boss * def * ce;
     if (bcb) m *= 1 + bcb * Math.min(bitCount(bt), COUNT_DAMAGE_MAX.buff);
     if (dcb) m *= 1 + dcb * Math.min(bitCount(dt), COUNT_DAMAGE_MAX.debuff);
@@ -1290,7 +1296,7 @@ function bossFight(st, S, agg, ctx, team, ateam) {
     let sp = 0; const hd = TM.hit ? hitDelay(o.id) : 0;
     if (o.sk) for (const e of o.sk.effects) if (e.type === 'Attack') {
       const hit = lrvRow(e.lv, o.lv) * o.ar * o.cm * S.sr * S.ur;  // no skill coefficient: that's Total Power only
-      for (const t of o.casts) if (t + hd < FIGHT_S) sp += hit * at(t + hd, 0, 0, 'u', 'o' + oi);
+      for (const t of o.casts) if (t + hd < FIGHT_S) sp += hit * at(t + hd, 0, 1, 'u', 'o' + oi);
     }
     special += sp;
     return { id: o.id, char: o.c.char, normal: o.normal, special: sp * k / FIGHT_S, casts: o.casts, hits: o.casts.map(t => t + hd).filter(x => x < FIGHT_S), hitAt: hd, hitKnown: hitKnown(o.id), nuke: o.deals,
@@ -1301,10 +1307,11 @@ function bossFight(st, S, agg, ctx, team, ateam) {
   const xs = [...new Set(cuts.map(x => Math.max(0, Math.min(FIGHT_S, x))))].sort((a, b) => a - b);
   let integ = 0; for (let i = 0; i + 1 < xs.length; i++) integ += at((xs[i] + xs[i + 1]) / 2) * (xs[i + 1] - xs[i]);
   for (const o of O) normal += o.normal * integ;
+  const lead = assistLead(st, agg, team);
   const aslots = A.map((x, xi) => {
     let d = 0;
     if (x.sk) for (const e of x.sk.effects) if (e.type === 'Attack') {
-      const hit = lrvRow(e.lv, x.lv) * S.sr * S.asd * x.am;
+      const hit = lrvRow(e.lv, x.lv) * S.sr * S.asd * x.am * lead;
       for (const t of x.casts) if (t + x.hitAt < FIGHT_S) d += hit * at(t + x.hitAt, x.cr, x.cd, 'a', 'a' + xi);
     }
     assist += d;
@@ -1360,6 +1367,7 @@ function evalBattle(st, S, agg, ctx, opts) {
   }
   const aslots = [];
   const tl = st.mode === 'boss' ? assistTimeline(ateam, S.acdr) : null;
+  const lead = assistLead(st, agg, team);
   ateam.forEach((id, ai) => {
     const a = ASSIST[id], lv = (st.assists[id] && st.assists[id].lv) || 1;
     const sk = D.skills[a.skill];
@@ -1378,7 +1386,7 @@ function evalBattle(st, S, agg, ctx, opts) {
       for (const e of sk.effects) {
         const v = lrvRow(e.lv, lv) * (e.type === 'Attack' ? 1 : assistBuffMul(sk, tg));
         if (e.type === 'Attack') {
-          const hit = v * S.sr * S.asd * am * (e.range === 'Range' ? aoeN : 1);
+          const hit = v * S.sr * S.asd * am * lead * (e.range === 'Range' ? aoeN : 1);
           d += casts ? hit * casts.length / (TIMING.fight || FIGHT_S) : hit / cycle;
           slot.nuke = true;
         } else {
@@ -1389,7 +1397,7 @@ function evalBattle(st, S, agg, ctx, opts) {
       }
     }
     slot.dmg = d; assist += d;
-    assistCrit.push({ d, cr: tg.add.AssistCriticalRate || 0, cd: tg.add.AssistCriticalDamage || 0 });
+    assistCrit.push({ d, cr: tg.add.AssistCriticalRate || 0, cd: tg.mul.AssistCriticalDamage || 1 });
     aslots.push(slot);
   });
   function applyBuff(e, v, cycle, slot, upT) {
@@ -1412,7 +1420,7 @@ function evalBattle(st, S, agg, ctx, opts) {
   const bm = bf * S.boss * bossBuff + (1 - bf) * S.mob;
   const k = S.atk * atkBuff * defAmp * bm;
   let assistTotal = 0;
-  for (const x of assistCrit) assistTotal += x.d * critE(cr + x.cr, cd + x.cd);
+  for (const x of assistCrit) assistTotal += x.d * critE(cr + x.cr, cd * x.cd);
   const parts = { normal: normal * ce * k, special: special * ce * k, assist: assistTotal * k };
   return { total: parts.normal + parts.special + parts.assist, parts, slots, aslots, crit: { cr, cd, ce } };
 }
