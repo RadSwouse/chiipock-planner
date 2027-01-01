@@ -1929,7 +1929,8 @@ function treasureCandidates(st, base, bt) {
     if (!LB) return out2;
     out2.push({ eq: LB.eq, w: LB.weapon });
     const c = t.equip.map(e => e.cfx && D.cfx[e.cfx]).find(c => c && c.cond && c.cond.fn === 'FormationWeaponRarity');
-    out2.push({ eq: Object.assign({}, LB.eq, { [t.series]: t.id }), w: c ? (LB.weaponFor[c.cond.vals[0] + 1] || LB.weapon) : LB.weapon, on: true });
+    const eq = Object.assign({}, LB.eq, { [t.series]: t.id }), locked = Object.values(eq).some(id => TREASURE[id] && trWeaponStar(TREASURE[id]));
+    out2.push({ eq, w: c ? (LB.weaponFor[c.cond.vals[0] + 1] || LB.weapon) : locked ? LB.weapon : (LB.bestW || LB.weapon), on: true });
     return out2;
   };
   const bestOf = (s2, ls) => { let b = null; for (const l of ls) { const v = evaluate(withChange(s2, x => { x.treasureEq = Object.assign({}, l.eq); if (l.w) x.weaponEq = l.w; }), base).total; if (!b || v > b.v) b = { v, l }; } return b; };
@@ -2769,7 +2770,11 @@ function bestDisplay(st, base, opts = {}) {
    so the best display can mean equipping a different weapon. A weapon's equip ATK adds to every owned weapon's owned
    ATK (one pool), so swapping to a 5★ costs (owned + 5★ equip) ÷ (owned + best equip), and a high-level Fluffy Sofa
    can more than make up for it. Tries your equipped weapon, your best weapon overall and your best of each star a
-   display bonus asks for, each with its best display. Remembered until something changes. */
+   display bonus asks for, each with its best display. The best weapon overall is ranked with the star-locked items off
+   display: with Fluffy Sofa up, every other star looks worse than your 5★, which hid better weapon + chair pairs
+   (Diamond Axe with Red Sofa). Remembered until something changes. */
+// a display without the items that only work with one exact weapon star
+const freeEq = eq => Object.fromEntries(Object.entries(eq || {}).filter(([, id]) => !(TREASURE[id] && trWeaponStar(TREASURE[id]))));
 const layoutMemo2 = { key: null, val: null };
 function bestLayout(st, base) {
   const key = JSON.stringify(Object.assign({}, st, { house: undefined, fightLog: undefined, tpHistory: undefined }));
@@ -2778,21 +2783,22 @@ function bestLayout(st, base) {
   const stars = new Set();
   for (const t of D.treasures) { if (!(st.treasures[t.id] && st.treasures[t.id].lv >= 1)) continue;
     for (const e of t.equip) { const c = e.cfx && D.cfx[e.cfx]; if (c && c.cond && c.cond.fn === 'FormationWeaponRarity') stars.add(c.cond.vals[0] + 1); } }
-  const byStar = {}; let bestAny = null;
+  const byStar = {}, free = freeEq(st.treasureEq); let bestAny = null;
   if (cur) for (const id in inv) {
     const g = GEAR.weapon[id]; if (!g || gearLv(st, 'weapon', id) < 1) continue;
-    const t = evaluate(withChange(st, x => { x.weaponEq = +id; }), base).total;
+    const t = evaluate(withChange(st, x => { x.weaponEq = +id; x.treasureEq = free; }), base).total;
     if (!bestAny || t > bestAny.t) bestAny = { id: +id, t };
     if (stars.has(g.star) && (!byStar[g.star] || t > byStar[g.star].t)) byStar[g.star] = { id: +id, t };
   }
   const cands = [...new Set([cur && cur.id, bestAny && bestAny.id, ...Object.values(byStar).map(x => x.id)].filter(Boolean))];
-  let win = null;
+  let win = null, alt = null;
   for (const w of cands.length ? cands : [null]) {
     const s2 = w ? withChange(st, x => { x.weaponEq = w; }) : st;
     const r = bestDisplay(s2, base, { quick: true });
     if (!win || r.total > win.total) win = { w, eq: r.eq, total: r.total };
+    if (bestAny && w === bestAny.id) alt = r.eq;
   }
-  const val = { eq: win.eq, total: win.total, weapon: win.w && cur && win.w !== cur.id ? win.w : null, weaponFor: Object.fromEntries(Object.entries(byStar).map(([k, v]) => [k, v.id])), bestW: bestAny ? bestAny.id : null };
+  const val = { eq: win.eq, total: win.total, weapon: win.w && cur && win.w !== cur.id ? win.w : null, weaponFor: Object.fromEntries(Object.entries(byStar).map(([k, v]) => [k, v.id])), bestW: bestAny ? bestAny.id : null, alt };
   layoutMemo2.key = key; layoutMemo2.base = base; layoutMemo2.val = val;
   return val;
 }
@@ -3056,6 +3062,7 @@ function gachaGains(st, base) {
     ((e.kind === 'Weapon' || e.kind === 'Armor') && Object.keys(gearInv(st, e.kind === 'Weapon' ? 'weapon' : 'tool')).length));
   const fix = {}; for (const e of auto) fix[e.id] = guideLevel(e, st);
   const fr = withChange(st, x => { x.guideFix = fix; });
+  const altEq = gearEq(st, 'weapon') && Object.values(st.treasureEq || {}).some(id => TREASURE[id] && trWeaponStar(TREASURE[id])) ? bestLayout(st, base).alt : null;
   for (const it of D.gear) {
     const lv = gearLv(st, it.kind, it.id); if (lv >= 100) continue;
     const key = it.kind === 'weapon' ? 'weapons' : 'tools', eqKey = it.kind === 'weapon' ? 'weaponEq' : 'toolEq';
@@ -3063,6 +3070,7 @@ function gachaGains(st, base) {
     let d = rel(withChange(fr, up));
     const eq = gearEq(st, it.kind);  // would it be better equipped than what is?
     if (!eq || it.star >= eq.star) d = Math.max(d, rel(withChange(fr, x => { up(x); x[eqKey] = it.id; })));
+    if (altEq && it.kind === 'weapon' && it.star >= eq.star) d = Math.max(d, rel(withChange(fr, x => { up(x); x.weaponEq = it.id; x.treasureEq = altEq; })));
     g[it.kind + ':' + it.id] = Math.max(0, d) / per(lv);
   }
   for (const a of D.assists) {
@@ -3148,11 +3156,12 @@ function wtAhead(st, base, lv = +((st.gacha || {}).wt || {}).lv || 1, prog = +((
     order[k] = D.gear.filter(g => g.kind === k).sort((a, b) => a.id - b.id); L[k] = {}; held[k] = {}; next[k] = {};
     order[k].forEach((g, i) => { L[k][g.id] = gearLv(st, k, g.id); held[k][g.id] = 0; next[k][g.id] = order[k].slice(i + 1).find(x => !x.limited); });
   }
+  const altEq = gearEq(st, 'weapon') && Object.values(st.treasureEq || {}).some(id => TREASURE[id] && trWeaponStar(TREASURE[id])) ? bestLayout(st, base).alt : null;
   const eq = gearEq(st, 'weapon'), owned = k => { const o = {}; for (const id in L[k]) if (L[k][id] > 0) o[id] = L[k][id]; return o; };
   const total = () => {
     const s = withChange(st, x => { x.weapons = owned('weapon'); x.tools = owned('tool'); }); let t = evaluate(s, base).total;
     const top = order.weapon.filter(g => L.weapon[g.id] > 0 && (!eq || g.star >= eq.star)).sort((a, b) => b.star - a.star || L.weapon[b.id] - L.weapon[a.id])[0];
-    if (top && (!eq || top.id !== eq.id)) { s.weaponEq = top.id; t = Math.max(t, evaluate(s, base).total); }
+    if (top && (!eq || top.id !== eq.id)) { s.weaponEq = top.id; t = Math.max(t, evaluate(s, base).total); if (altEq) { s.treasureEq = altEq; t = Math.max(t, evaluate(s, base).total); } }
     return t;
   };
   for (let n = WT_STEP, look = WT_STEP; n <= WT_AHEAD; n += WT_STEP) {
@@ -4420,8 +4429,13 @@ function sectionGear() {
   const any = D.gear.some(g => gearLv(st, g.kind, g.id) >= 1);
   if (!any) { f.innerHTML = '<div class="empty">Add the weapons and tools you own under <b>Your weapons & tools</b> below, and the best ones to equip will show here.</div>'; return; }
   const best = bestGear(st, base);
+  // the weapon is picked together with your Little House display, the same as What to display
+  const lay = gearEq(st, 'weapon') && D.treasures.some(t => st.treasures[t.id] && st.treasures[t.id].lv >= 1) ? bestLayout(st, base) : null;
+  if (lay) best.weapon = lay.weapon || st.weaponEq;
+  const swaps = lay && lay.weapon ? [1, 2, 3, 4, 5].filter(sr => lay.eq[sr] && st.treasureEq[sr] != lay.eq[sr]) : [];
+  const apply = x => { x.weaponEq = best.weapon; x.toolEq = best.tool; if (swaps.length) x.treasureEq = Object.assign({}, x.treasureEq, lay.eq); };
   const cur = evaluate(st, base).total;
-  const trial = withChange(st, x => { x.weaponEq = best.weapon; x.toolEq = best.tool; });
+  const trial = withChange(st, apply);
   const gain = cur > 0 ? evaluate(trial, base).total / cur - 1 : 0;
   const same = (gearEq(st, 'weapon') || {}).id === best.weapon && (gearEq(st, 'tool') || {}).id === best.tool;
   const row = (kind, id) => { const g = GEAR[kind][id], now = gearEq(st, kind);
@@ -4430,12 +4444,13 @@ function sectionGear() {
   f.innerHTML = `<section class="card stack">
       <div class="row" style="justify-content:space-between"><h2>What to equip</h2></div>
       <div class="items">${row('weapon', best.weapon)}${row('tool', best.tool)}</div>
+      ${swaps.length ? `<p class="small" style="margin:0">Change your Little House at the same time: ${swaps.map(sr => `display <b>${esc(TREASURE[lay.eq[sr]].name)}</b>${TREASURE[st.treasureEq[sr]] ? ` instead of ${esc(TREASURE[st.treasureEq[sr]].name)}` : ''}`).join(', ')}.</p>` : ''}
       ${same ? '<div class="result">You already have the best weapon and tool equipped.</div>'
         : `<div class="result"><div><b>${fmtPct(gain)}</b> total damage vs what you have equipped now${bannerNote(evaluate(trial, base))}</div>
           <div class="row"><button class="btn primary" id="use-gear">I've equipped these</button></div></div>`}
     </section>`;
   const btn = $('#use-gear');
-  if (btn) btn.onclick = () => { const m = applyAndPredict(x => { x.weaponEq = best.weapon; x.toolEq = best.tool; }); changed('quiet'); sectionGear(); renderEditor(); toast('Weapon & tool updated' + statNote(m)); };
+  if (btn) btn.onclick = () => { const m = applyAndPredict(apply); changed('quiet'); sectionGear(); renderEditor(); toast((swaps.length ? 'Weapon, tool and display updated' : 'Weapon & tool updated') + statNote(m)); };
 }
 function editKeychains() {
   const owned = Object.values(st.keychains).filter(k => k.star >= 1).length;
@@ -4976,7 +4991,7 @@ function sectionHouse() {
       ${same ? '<div class="result">You already display the best item on every shelf.</div>'
         : `<div class="result"><div><b>${fmtPct(gain)}</b> total damage vs what you display now${wNew ? ', with the weapon swap' : ''}</div>
           <div class="row"><button class="btn primary" id="use-house">${wNew ? "I've made these changes" : "I've displayed these"}</button></div></div>`}
-      ${wNew ? '<p class="muted small" style="margin:0">The weapon you equip adds its equip ATK to the owned ATK of every weapon you have, so a lower-star weapon only loses that difference, and the display bonus it switches on can be worth more.</p>' : ''}
+      ${wNew && wNew.star < wNow.star ? '<p class="muted small" style="margin:0">The weapon you equip adds its equip ATK to the owned ATK of every weapon you have, so a lower-star weapon only loses that difference, and the display bonus it switches on can be worth more.</p>' : ''}
     </section>` + housePlanCard() + cond;
   const btn = $('#use-house');
   if (btn) btn.onclick = () => { const m = applyAndPredict(x => { Object.assign(x.treasureEq, r.eq); if (r.weapon) x.weaponEq = r.weapon; }); changed('quiet'); sectionHouse(); renderEditor(); renderRanking(); toast((r.weapon ? 'Display and weapon updated' : 'Display updated') + statNote(m)); };
