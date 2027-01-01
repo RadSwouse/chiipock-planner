@@ -1242,7 +1242,9 @@ function bossFight(st, S, agg, ctx, team, ateam) {
   const gateOpen = (i, t) => {
     if (!TM.atkGate || !isFinite(t)) return t;
     const [nat, h] = NA[i]; let s = anchor[i], first = !attacked[i];
-    if (t <= s + 1e-9) return t;  // normal attacks frozen after its own special: timer at 0
+    // frozen after its own special: timer at 0. One that only becomes ready as the animation ends (a 100% cooldown reset
+    // that landed during it) has missed that, and waits for the next wind-up like any other (Dec 31, four recordings)
+    if (O[i].casts.length ? t < s - 1e-9 : t <= s + 1e-9) return t;
     for (let k = 0; k < 400; k++) {
       const charged = s + nat + (first ? 0.1 * i : 0);
       if (t <= charged + 1e-9) return charged;  // still counting: wait for the charge
